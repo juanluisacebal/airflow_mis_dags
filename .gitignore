@@ -1,3 +1,9 @@
 __pycache__
 .DS_Store
 ~$*
+*.pyc
+*.swp
+.env
+credentials.json
+token.json
+*.con
