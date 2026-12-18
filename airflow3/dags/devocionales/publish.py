@@ -156,8 +156,9 @@ class GitHub:
         if not r.get("errors"):
             return "auto-merge"
         msg = json.dumps(r["errors"])[:300]
-        # No required checks on the base branch: GitHub refuses auto-merge on a PR that is already clean.
-        if "clean status" in msg.lower():
+        # No required checks on the base branch (GitHub refuses auto-merge on a PR that is already clean) or
+        # auto-merge disabled in the repo settings: merge now. CI on main still gates the deploy.
+        if "clean status" in msg.lower() or "auto merge is not allowed" in msg.lower():
             self._req("PUT", f"/repos/{self.repo}/pulls/{pr['number']}/merge", json={"merge_method": "squash"})
             return "merged"
         raise RuntimeError(f"auto-merge: {msg}")

@@ -58,6 +58,7 @@ class FakeWorld:
         self.calls: list[tuple[str, str]] = []
         self.llm_points: list[str] | None = None
         self.llm_status = 200
+        self.automerge_error = ""
         self.llm_ok_models: set[str] = set()
         self.llm_models: list[str] = []
         self.transcripts: list[str] = []
@@ -151,6 +152,8 @@ def world(tmp_path):
                 w.prs.append(pr)
                 return self._send(201, pr)
             if u.path.endswith("/graphql"):
+                if w.automerge_error:
+                    return self._send(200, {"errors": [{"type": "UNPROCESSABLE", "message": w.automerge_error}]})
                 return self._send(200, {"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}})
             return self._send(404, {})
 
@@ -163,6 +166,8 @@ def world(tmp_path):
 
                 w.files[u.path.split("/contents/")[1]] = base64.b64decode(body["content"]).decode()
                 return self._send(201, {})
+            if u.path.endswith("/merge"):
+                return self._send(200, {"merged": True})
             return self._send(404, {})
 
         def log_message(self, *args):

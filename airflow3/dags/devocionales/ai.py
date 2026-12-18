@@ -94,7 +94,8 @@ def summarize_full(
         )
     except (requests.ConnectionError, requests.Timeout) as exc:
         raise LLMUnavailable(f"LLM unreachable: {type(exc).__name__}") from exc
-    if r.status_code == 429 or r.status_code >= 500:
+    if r.status_code in (404, 429) or r.status_code >= 500:
+        # 404: the model was retired (Gemini renames them often); the next fallback model is tried.
         # Free tier quota or a Gemini outage: not the episode's fault.
         raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}")
     if r.status_code >= 400:
