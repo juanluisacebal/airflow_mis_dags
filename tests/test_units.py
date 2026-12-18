@@ -169,3 +169,16 @@ def test_books_must_be_named_in_the_transcript():
 
 def test_topics_only_from_the_vocabulary():
     assert biblia.topics_in(["Oración", "fe", "fútbol", "fe"]) == ["oración", "fe"]
+
+
+def test_exhausted_until_midnight_pacific(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from devocionales import pipeline
+
+    monkeypatch.setattr(pipeline.tempfile, "tempdir", str(tmp_path))
+    now = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)  # 13:00 in California
+    pipeline.mark_exhausted("flash", now)
+    assert pipeline.exhausted_models(now) == {"flash"}
+    assert pipeline.exhausted_models(datetime(2026, 12, 19, 7, 59, tzinfo=UTC)) == {"flash"}
+    assert pipeline.exhausted_models(datetime(2026, 12, 19, 8, 1, tzinfo=UTC)) == set()

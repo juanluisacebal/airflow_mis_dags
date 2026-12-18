@@ -37,7 +37,12 @@ class Settings:
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = "gemini-flash-latest"
     # Tried in order when llm_model is overloaded or rate limited (503/429).
-    llm_fallback_models: list = field(default_factory=lambda: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite"])
+    # Free tier of the account (AI Studio, 18/12/2026): Flash 20 requests/day, the Flash Lite models 500/day
+    # each. With 3 calls per episode and 3 episodes per hourly run (216 calls/day) the Lite models carry the
+    # day once Flash runs out. A model that does not exist for the account (404) is skipped.
+    llm_fallback_models: list = field(
+        default_factory=lambda: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    )
     github_api: str = "https://api.github.com"
     github_repo: str = "juanluisacebal/es.pazyesperanzaalbacete"
     github_base: str = "main"
