@@ -153,7 +153,9 @@ def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
             "ocultos": set(data.get("ocultos") or []),
             "eliminados": dict(data.get("eliminados") or {}),
             "regenerar": dict(data.get("regenerar") or {}),
-            "sin_imagen": list(data.get("sin_imagen") or []),
+            # None (not []) when the web does not send the image queue (older web): the images DAG must fail
+            # instead of thinking there is nothing to draw.
+            "sin_imagen": list(data["sin_imagen"]) if isinstance(data.get("sin_imagen"), list) else None,
         }
     except Exception:
         log.exception("Could not read hidden/deleted devotionals from the web")
@@ -346,8 +348,9 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict],
         return [], False
     control = web_control(cfg, secrets)
     if control is None:
-        log.warning("Web control API unreachable: no images this run")
-        return [], False
+        raise RuntimeError("Web control API unreachable (see the log above): no images this run")
+    if control["sin_imagen"] is None:
+        raise RuntimeError("The web control API sends no image queue (sin_imagen): is the web up to date?")
     queue = [d for d in control["sin_imagen"] if d.get("id") not in control["ocultos"]][:limit]
     log.info("%d devotionals without image; drawing %d", len(control["sin_imagen"]), len(queue))
     if not queue:
