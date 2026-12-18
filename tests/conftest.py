@@ -64,6 +64,7 @@ class FakeWorld:
         self.llm_correction: str | None = None  # None: the correction prompt returns the text unchanged
         self.llm_review: dict | None = None  # None: the review prompt answers {"ok": true}
         self.llm_prompts: list[str] = []
+        self.llm_daily = False
         self.control = {"ocultos": [], "eliminados": {}}
         self.llm_models: list[str] = []
         self.transcripts: list[str] = []
@@ -148,7 +149,10 @@ def world(tmp_path):
                 model, prompt = req["model"], req["messages"][-1]["content"]
                 w.llm_models.append(model)
                 if w.llm_status != 200 and model not in w.llm_ok_models:
-                    return self._send(w.llm_status, {"error": {"message": "quota exceeded"}})
+                    msg = "quota exceeded"
+                    if w.llm_status == 429 and w.llm_daily:
+                        msg += " quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+                    return self._send(w.llm_status, {"error": {"message": msg}})
                 if '{"texto"' in prompt:
                     w.llm_prompts.append("correct")
                     text = prompt.split("Transcripción:\n", 1)[1]

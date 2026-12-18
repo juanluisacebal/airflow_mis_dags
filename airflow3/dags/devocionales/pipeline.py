@@ -10,8 +10,9 @@ import json
 import logging
 import tempfile
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -62,7 +63,12 @@ class LLM:
 
     def __init__(self, cfg: Settings, secrets: Secrets):
         self.cfg, self.key = cfg, secrets.llm_api_key
-        self.models = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+        chain = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+        out = exhausted_models()
+        # Models out of daily quota are skipped until it resets, so hourly runs do not hit them again.
+        self.models = [m for m in chain if m not in out] or chain[-1:]
+        if len(self.models) < len(chain):
+            log.info("Skipping models out of daily quota: %s", ", ".join(m for m in chain if m in out))
         self.i = 0
         self.calls = 0
 
@@ -79,9 +85,43 @@ class LLM:
                 return out
             except ai.LLMUnavailable as exc:
                 log.warning("Model %s unavailable: %s", model, str(exc)[:120])
+                if exc.daily_quota:
+                    mark_exhausted(model)
                 if self.i == len(self.models) - 1:
                     raise
                 self.i += 1
+
+
+PACIFIC = ZoneInfo("America/Los_Angeles")  # the Gemini daily quota resets at midnight Pacific time
+
+
+def _exhausted_file() -> Path:
+    return Path(tempfile.gettempdir()) / "devocionales-llm-exhausted.json"
+
+
+def exhausted_models(now: datetime | None = None) -> set[str]:
+    """Models whose daily quota ran out and has not reset yet."""
+    now = now or datetime.now(UTC)
+    try:
+        data = json.loads(_exhausted_file().read_text())
+    except (OSError, ValueError):
+        return set()
+    return {m for m, until in data.items() if datetime.fromisoformat(until) > now}
+
+
+def mark_exhausted(model: str, now: datetime | None = None) -> None:
+    now = now or datetime.now(UTC)
+    local = now.astimezone(PACIFIC)
+    reset = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), PACIFIC)
+    f = _exhausted_file()
+    try:
+        data = json.loads(f.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data = {m: u for m, u in data.items() if datetime.fromisoformat(u) > now}
+    data[model] = reset.astimezone(UTC).isoformat(timespec="seconds")
+    f.write_text(json.dumps(data))
+    log.warning("Model %s is out of daily quota until %s", model, data[model])
 
 
 def summarize_with_fallback(text: str, title: str, cfg: Settings, secrets: Secrets) -> dict:

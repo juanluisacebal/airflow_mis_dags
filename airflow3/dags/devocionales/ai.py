@@ -52,6 +52,11 @@ def _parse_json(content: str):
 class LLMUnavailable(Exception):
     """The LLM cannot answer now (rate limit, server error, network): try again in a later run."""
 
+    def __init__(self, msg: str, daily_quota: bool = False):
+        super().__init__(msg)
+        # 429 for the requests-per-day quota (free tier): the model is out until midnight Pacific time.
+        self.daily_quota = daily_quota
+
 
 def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature: float = 0.2):
     """One chat completion asking for JSON. Raises LLMUnavailable when the LLM cannot answer now."""
@@ -72,7 +77,8 @@ def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature:
     if r.status_code in (404, 429) or r.status_code >= 500:
         # 404: the model was retired (Gemini renames them often); the next fallback model is tried.
         # Free tier quota or a Gemini outage: not the episode's fault.
-        raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}")
+        daily = r.status_code == 429 and "perday" in r.text.lower()
+        raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}", daily_quota=daily)
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.
         raise RuntimeError(f"LLM {r.status_code}: {r.text[:300]}")

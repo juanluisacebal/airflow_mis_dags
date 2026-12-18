@@ -211,3 +211,16 @@ def test_web_control(world):
     c = pipeline.web_control(cfg, SECRETS)
     assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
+
+
+def test_daily_quota_model_is_skipped_until_reset(world):
+    cfg = settings(world, llm_model="flash", llm_fallback_models=["lite"])
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.llm_status, world.llm_ok_models, world.llm_daily = 429, {"lite"}, True
+    pipeline.process(ep, cfg, SECRETS)
+    assert world.llm_models[:2] == ["flash", "lite"]
+    assert "flash" in pipeline.exhausted_models()
+    world.llm_models.clear()
+    world.files.clear()
+    pipeline.process(ep, cfg, SECRETS)  # next hourly run: flash is not tried again
+    assert "flash" not in world.llm_models
