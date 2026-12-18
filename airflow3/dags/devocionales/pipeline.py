@@ -154,6 +154,7 @@ def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
             "eliminados": dict(data.get("eliminados") or {}),
             "regenerar": dict(data.get("regenerar") or {}),
             "imagen_estilo": dict(data.get("imagen_estilo") or {}),
+            "ajustes": dict(data.get("ajustes") or {}),
             # None (not []) when the web does not send the image queue (older web): the images DAG must fail
             # instead of thinking there is nothing to draw.
             "sin_imagen": list(data["sin_imagen"]) if isinstance(data.get("sin_imagen"), list) else None,
@@ -161,6 +162,53 @@ def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
     except Exception:
         log.exception("Could not read hidden/deleted devotionals from the web")
         return None
+
+
+# Settings that the «Zona técnica» of the web admin may change, with their allowed range.
+TUNABLE: dict[str, tuple[type, float, float]] = {
+    "images_per_run": (int, 0, 5),
+    "images_per_day": (int, 0, 100),
+    "points_overlap_min": (float, 0.5, 0.95),
+}
+
+
+def apply_web_settings(cfg: Settings, control: dict | None) -> Settings:
+    """Overrides from the web admin on top of devocionales_config, only the TUNABLE keys and in range."""
+    for key, value in ((control or {}).get("ajustes") or {}).items():
+        if key not in TUNABLE:
+            continue
+        kind, low, high = TUNABLE[key]
+        try:
+            v = kind(value)
+        except (TypeError, ValueError):
+            continue
+        if low <= v <= high and getattr(cfg, key) != v:
+            log.info("Setting from the web admin: %s = %s", key, v)
+            setattr(cfg, key, v)
+    return cfg
+
+
+def report_status(cfg: Settings, secrets: Secrets, section: str, data: dict) -> None:
+    """Send what the «Zona técnica» of the web admin shows (no secrets). Never fails the task."""
+    if not (cfg.control_url and secrets.inbox_token):
+        return
+    url = cfg.control_url.rsplit("/", 1)[0] + "/estado"
+    body = {"seccion": section, "datos": {**data, "at": datetime.now(UTC).replace(microsecond=0).isoformat()}}
+    try:
+        r = requests.post(url, json=body, headers={"Authorization": f"Bearer {secrets.inbox_token}"}, timeout=30)
+        r.raise_for_status()
+    except Exception as exc:
+        log.warning("Could not send the status to the web admin: %s", str(exc)[:200])
+
+
+def exhausted_until(now: datetime | None = None) -> dict[str, str]:
+    """{model: ISO time} of the Gemini models out of daily quota, for the admin."""
+    now = now or datetime.now(UTC)
+    try:
+        data = json.loads(_exhausted_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return {m: until for m, until in data.items() if datetime.fromisoformat(until) > now}
 
 
 def _cache_file(key: str, workdir: Path | None = None) -> Path:

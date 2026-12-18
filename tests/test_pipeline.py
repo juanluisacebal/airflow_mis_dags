@@ -216,6 +216,7 @@ def test_web_control(world):
         "eliminados": {"b": "2026-12-18T20:00:00+00:00"},
         "regenerar": {},
         "imagen_estilo": {},
+        "ajustes": {},
         "sin_imagen": None,
     }
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
@@ -374,3 +375,22 @@ def test_illustrate_fails_when_the_web_sends_no_image_queue(world):
     world.control = {"ocultos": [], "eliminados": {}}
     with pytest.raises(RuntimeError, match="sin_imagen"):
         pipeline.illustrate(cfg, SECRETS, 1)
+
+
+def test_web_settings_only_change_tunable_keys_in_range(world):
+    cfg = settings(world)
+    control = {"ajustes": {"images_per_run": "3", "points_overlap_min": 0.99, "github_repo": "otro/repo", "x": 1}}
+    pipeline.apply_web_settings(cfg, control)
+    assert cfg.images_per_run == 3
+    assert cfg.points_overlap_min == 0.7  # 0.99 is out of range
+    assert cfg.github_repo != "otro/repo"
+    pipeline.apply_web_settings(cfg, None)  # web down: nothing changes
+    assert cfg.images_per_run == 3
+
+
+def test_report_status_posts_next_to_the_control_api(world):
+    cfg = settings(world)
+    pipeline.report_status(cfg, SECRETS, "imagenes", {"count": 2})
+    [r] = world.status_reports
+    assert r["seccion"] == "imagenes" and r["datos"]["count"] == 2 and r["datos"]["at"]
+    pipeline.report_status(settings(world, control_url=f"{world.url}/nope/x"), SECRETS, "x", {})  # no raise

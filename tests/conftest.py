@@ -73,6 +73,7 @@ class FakeWorld:
         self.cf_status = 200
         self.cf_prompts: list[str] = []
         self.cf_models: list[str] = []
+        self.status_reports: list[dict] = []
         self.cf_neurons = 150.0
         self.transcripts: list[str] = []
         self._model = None
@@ -149,6 +150,9 @@ def world(tmp_path):
             u = urlparse(self.path)
             w.calls.append(("POST", u.path))
             body = self._body()
+            if u.path == "/estado":
+                w.status_reports.append(json.loads(body))
+                return self._send(200, {"ok": True})
             if u.path.startswith("/inbox/"):
                 w.inbox_reports.append(json.loads(body))
                 return self._send(200, {"ok": True})
