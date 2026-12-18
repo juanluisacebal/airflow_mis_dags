@@ -44,6 +44,11 @@ def paragraphs(segments: list[dict], text: str, max_chars: int = 700) -> list[st
     return out
 
 
+def sentence_paragraphs(text: str, max_chars: int = 700) -> list[str]:
+    """Plain text split into paragraphs of whole sentences."""
+    return paragraphs([{"text": s} for s in re.split(r"(?<=[.?!])\s+", text.strip())], text, max_chars)
+
+
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]#|~])")
 
 
@@ -72,6 +77,8 @@ def render_markdown(
     books: list[str] | None = None,
     topics: list[str] | None = None,
     suffix: str = "",
+    text: str | None = None,
+    generated: str = "",
 ) -> str:
     """Article in the format of src/content/devocionales of the web (Astro content collection).
 
@@ -85,6 +92,10 @@ def render_markdown(
         lines.append(f"episode: {n}")
     if ep.spotify_url:
         lines.append(f"spotify: {_yaml_str(ep.spotify_url)}")
+    if ep.source == "rss" and ep.audio_url.startswith("https://"):
+        lines.append(f"audio: {_yaml_str(ep.audio_url)}")  # public enclosure of the RSS feed
+    if generated:
+        lines.append(f"generated: {_yaml_str(generated)}")
     lines += [
         f"source: {ep.source}",
         f"description: {_yaml_str(points[0] if points else title)}",
@@ -95,13 +106,12 @@ def render_markdown(
         "",
     ]
     lines += ["<details>", "<summary>Transcripción completa</summary>", ""]
-    lines += [f"{esc(p)}\n" for p in paragraphs(transcription.get("segments") or [], transcription.get("text", ""))]
-    lines += [
-        "<p><small>Transcripción automática: puede contener errores.</small></p>",
-        "",
-        "</details>",
-        "",
-    ]
+    if text is None or text == transcription.get("text", ""):
+        paras = paragraphs(transcription.get("segments") or [], transcription.get("text", ""))
+    else:  # corrected by the LLM: the Whisper segments no longer match the text
+        paras = sentence_paragraphs(text)
+    lines += [f"{esc(p)}\n" for p in paras]
+    lines += ["</details>", ""]
     return "\n".join(lines)
 
 
@@ -144,6 +154,8 @@ class GitHub:
         owner = self.repo.split("/")[0]
         prs = self._req("GET", f"{repo}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}).json()
         if prs:
+            # Reused PR (rerun of the same episode): its description must match the new content.
+            self._req("PATCH", f"{repo}/pulls/{prs[0]['number']}", json={"body": body})
             return prs[0]
         return self._req(
             "POST", f"{repo}/pulls", json={"title": f"Devocional: {title}", "head": branch, "base": base, "body": body}
@@ -181,7 +193,9 @@ class GitHub:
         self._req("POST", f"/repos/{self.repo}/issues/{pr['number']}/comments", json={"body": text})
 
 
-def pr_body(ep: Episode, transcription: dict, problems: list[str]) -> str:
+def pr_body(
+    ep: Episode, transcription: dict, problems: list[str], changes: list[str] | None = None, review: str = ""
+) -> str:
     mins = round((transcription.get("duration") or 0) / 60)
     lines = [
         f"Devocional del {ep.date} ({'RSS del programa' if ep.source == 'rss' else 'buzón del admin'}), "
@@ -190,6 +204,10 @@ def pr_body(ep: Episode, transcription: dict, problems: list[str]) -> str:
     ]
     if ep.spotify_url:
         lines += [f"Spotify: {ep.spotify_url}", ""]
+    if changes:
+        lines += ["Palabras corregidas en la transcripción:", ""] + [f"- {md_text(c)}" for c in changes] + [""]
+    if review:
+        lines += [f"La revisión del resumen lo corrigió: {md_text(review)}", ""]
     if problems:
         lines += ["**Sin merge automático: revisar antes de publicar.**", ""] + [f"- {p}" for p in problems]
     else:

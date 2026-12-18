@@ -28,6 +28,9 @@ class Settings:
     rss_url: str = "https://anchor.fm/s/10eb9ea10/podcast/rss"
     # Audio uploaded from admin.pazyesperanzaalbacete.es («Subir devocional»).
     inbox_url: str = "https://pazyesperanzaalbacete.es/api/devocionales/buzon"
+    # Hidden and deleted devotionals, from the web admin (same token as the inbox). Hidden ones are never
+    # reprocessed; deleted ones are processed again from scratch.
+    control_url: str = "https://pazyesperanzaalbacete.es/api/devocionales/control"
     transcriber_url: str = "http://transcriber:9000"
     language: str = "es"
     # Gemini through its OpenAI-compatible endpoint.
@@ -46,6 +49,11 @@ class Settings:
     max_points: int = 8
     min_point_support: float = 0.6
     max_episodes_per_run: int = 3
+    # Gemini calls per episode: transcript correction, summary and self-review. Pause between them
+    # (free tier: few requests per minute).
+    llm_pause_s: float = 4.0
+    correct_transcript: bool = True
+    review_summary: bool = True
     max_audio_mb: int = 400
     # RSS items older than this date (YYYY-MM-DD) are ignored, so enabling the feed does not
     # republish the whole back catalogue at once. Empty = no limit.
@@ -53,8 +61,8 @@ class Settings:
     # Removed from RSS titles («107- X. Un principio aplicable para hoy por el pastor Emilio Parra.» -> «X»);
     # the episode number goes to its own field.
     title_suffix_pattern: str = r"[.\s]*[\"“”]?Un principio aplicable para hoy.*$"
-    # Bump to regenerate the article of already published RSS episodes (title, points, books, topics).
-    # Edits made by hand in the admin of the web are kept: they live in the web database, not in the Markdown.
+    # Recorded in each registry entry. Published devotionals are NOT regenerated when it changes: only
+    # deleting one in the web admin makes the DAG process it again.
     metadata_version: int = 3
     extra: dict = field(default_factory=dict)
 

@@ -1,16 +1,19 @@
 """Devotionals of Paz y Esperanza Albacete: new episode -> transcript -> key points -> article PR on the web.
 
-Twice a day (07:00 and 19:00 Europe/Madrid) it looks for new episodes in:
+Every hour (Europe/Madrid) it looks for new episodes in:
   - the RSS feed of the show on Spotify for Creators (Variable devocionales_config.rss_url; if it is
     empty the run just logs that there is no feed), and
   - the inbox of admin.pazyesperanzaalbacete.es («Subir devocional»).
-Each new episode is transcribed by the `transcriber` service of this stack (faster-whisper medium),
-summarized in 5-8 key points by Gemini Flash and published as a Markdown article through a pull request
-on the web repo, merged automatically when the guards pass (otherwise it stays open for review).
+Each new episode is transcribed by the `transcriber` service of this stack (faster-whisper medium); Gemini
+Flash fixes misheard words of the transcript (and nothing else), writes 5-8 key points with the Bible books
+and topics, and reviews that summary against the transcript in a second prompt. The result is published as a
+Markdown article through a pull request on the web repo, merged automatically when the guards pass
+(otherwise it stays open for review).
 
 The Airflow UI shows this code to every GitHub login, so it holds no secrets: settings are in the
 Variable devocionales_config and the API keys/tokens in masked Variables from the server environment.
 Processed episodes are kept in the Variable devocionales_state so nothing is published twice.
+Devotionals hidden in the web admin are never reprocessed; deleted ones are processed again from scratch.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ def save_entry(key: str, entry: dict) -> None:
 
 @dag(
     dag_id="devocionales_pipeline",
-    schedule=CronTriggerTimetable("0 7,19 * * *", timezone="Europe/Madrid"),
+    schedule=CronTriggerTimetable("0 * * * *", timezone="Europe/Madrid"),
     start_date=datetime(2026, 12, 1),
     catchup=False,
     max_active_runs=1,
@@ -80,12 +83,29 @@ def devocionales_pipeline():
             log.warning("Missing secret Variables (set them on the server): %s", ", ".join(missing))
         state = load_state()
         retry = {"failed", "deferred"}
+        # Hidden/deleted devotionals from the web admin. If the web cannot be read, nothing already
+        # published is regenerated (a hidden one must never come back).
+        control = pipeline.web_control(cfg, secrets)
+
+        def redo(k: str, v: dict) -> bool:
+            if not (k.startswith("rss:") and v.get("pr") and control is not None):
+                return False  # inbox audio is gone once published
+            aid = v.get("id") or pipeline.article_id(cfg, k, v.get("title", ""), v.get("date", ""))
+            if aid in control["ocultos"]:
+                return False
+            # Only a devotional deleted in the admin is processed again: published ones are never
+            # regenerated on their own, whatever changes in the code.
+            deleted = control["eliminados"].get(aid, "")
+            if deleted and deleted > v.get("at", ""):
+                log.info("%s was deleted in the admin: processing it again from the audio", aid)
+                pipeline.forget_transcript(k)
+                return True
+            return False
+
         done = {
             k: v
             for k, v in state.items()
-            if (v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS)
-            # Published RSS articles made with older metadata are regenerated (inbox audio is gone by then).
-            and not (k.startswith("rss:") and v.get("pr") and v.get("metadata_version", 1) < cfg.metadata_version)
+            if (v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS) and not redo(k, v)
         }
         return [e.to_dict() for e in pipeline.discover(cfg, secrets, done)]
 

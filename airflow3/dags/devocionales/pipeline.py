@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -53,28 +54,78 @@ def article_path(cfg: Settings, ep: Episode) -> tuple[str, str]:
     return f"{cfg.content_dir}/{ep.date}-{slug}.md", f"devocional/{ep.date}-{tag}"
 
 
+class LLM:
+    """Calls to llm_model with fallback to llm_fallback_models while a model is unavailable (503/429/404).
+
+    Once a model fails, the next calls of the same episode go straight to the one that answered.
+    """
+
+    def __init__(self, cfg: Settings, secrets: Secrets):
+        self.cfg, self.key = cfg, secrets.llm_api_key
+        self.models = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+        self.i = 0
+        self.calls = 0
+
+    def __call__(self, fn, *args, **kw):
+        if self.calls and self.cfg.llm_pause_s:
+            time.sleep(self.cfg.llm_pause_s)  # free tier: a few requests per minute
+        self.calls += 1
+        while True:
+            model = self.models[self.i]
+            try:
+                out = fn(*args, base_url=self.cfg.llm_base_url, model=model, api_key=self.key, **kw)
+                if self.i:
+                    log.info("%s made with fallback model %s", fn.__name__, model)
+                return out
+            except ai.LLMUnavailable as exc:
+                log.warning("Model %s unavailable: %s", model, str(exc)[:120])
+                if self.i == len(self.models) - 1:
+                    raise
+                self.i += 1
+
+
 def summarize_with_fallback(text: str, title: str, cfg: Settings, secrets: Secrets) -> dict:
     """Key points from llm_model, falling back to llm_fallback_models while the LLM is unavailable."""
-    models = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
-    for i, model in enumerate(models):
-        try:
-            summary = ai.summarize_full(
-                text, title, cfg.llm_base_url, model, secrets.llm_api_key, cfg.min_points, cfg.max_points
-            )
-            if i:
-                log.info("Summary made with fallback model %s", model)
-            return summary
-        except ai.LLMUnavailable as exc:
-            log.warning("Model %s unavailable: %s", model, str(exc)[:120])
-            if i == len(models) - 1:
-                raise
-    raise AssertionError("unreachable")
+    return LLM(cfg, secrets)(ai.summarize_full, text, title, n_min=cfg.min_points, n_max=cfg.max_points)
+
+
+def article_id(cfg: Settings, key: str, title: str, date: str) -> str:
+    """Id of the article in the web (file name without .md), as the admin and the control API use it."""
+    path, _ = article_path(cfg, Episode(key=key, source=key.split(":")[0], title=title, date=date, audio_url=""))
+    return Path(path).stem
+
+
+def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
+    """{"ocultos": [id], "eliminados": {id: iso datetime}} from the web admin, or None if unreachable."""
+    if not (cfg.control_url and secrets.inbox_token):
+        return None
+    try:
+        r = requests.get(cfg.control_url, headers={"Authorization": f"Bearer {secrets.inbox_token}"}, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        return {"ocultos": set(data.get("ocultos") or []), "eliminados": dict(data.get("eliminados") or {})}
+    except Exception:
+        log.exception("Could not read hidden/deleted devotionals from the web")
+        return None
+
+
+def _cache_file(key: str, workdir: Path | None = None) -> Path:
+    return (
+        Path(workdir or tempfile.gettempdir())
+        / "devocionales-transcripts"
+        / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+    )
+
+
+def forget_transcript(key: str) -> None:
+    """A deleted devotional is transcribed again from the audio."""
+    _cache_file(key).unlink(missing_ok=True)
 
 
 def cached_transcription(ep: Episode, cfg: Settings, inbox, workdir: Path | None) -> dict:
     """Transcribe the episode, reusing an earlier transcript (e.g. when the LLM failed in a previous run)."""
-    cache_dir = Path(workdir or tempfile.gettempdir()) / "devocionales-transcripts"
-    cache = cache_dir / f"{hashlib.sha1(ep.key.encode()).hexdigest()}.json"
+    cache = _cache_file(ep.key, workdir)
+    cache_dir = cache.parent
     if cache.exists():
         log.info("Reusing the transcript from a previous run")
         return json.loads(cache.read_text())
@@ -107,11 +158,27 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     problems = ai.check_transcript(text, cfg.min_transcript_words)
     points: list[str] = []
     meta: dict = {"books": [], "topics": []}
+    changes: list[str] = []
+    review = ""
     if not problems:
         if secrets.llm_api_key:
+            llm = LLM(cfg, secrets)
             try:
-                summary = summarize_with_fallback(text, ep.title, cfg, secrets)
-                points, meta = summary["points"], summary
+                # 1. Fix misheard words only (guarded in ai.correction_ok); 2. summary; 3. self-review.
+                if cfg.correct_transcript:
+                    try:
+                        text, changes = llm(ai.correct_transcript, text, ep.title)
+                    except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
+                        log.warning("Transcript correction failed, keeping the Whisper text: %s", exc)
+                meta = llm(ai.summarize_full, text, ep.title, n_min=cfg.min_points, n_max=cfg.max_points)
+                if cfg.review_summary:
+                    try:
+                        meta, review = llm(
+                            ai.review_summary, meta, text, ep.title, n_min=cfg.min_points, n_max=cfg.max_points
+                        )
+                    except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
+                        log.warning("Summary review failed, keeping the summary: %s", exc)
+                points = meta["points"]
                 problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
             except ai.LLMUnavailable:
                 if inbox:
@@ -123,6 +190,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         else:
             problems.append("sin resumen: falta la Variable devocionales_gemini_api_key")
 
+    now = datetime.now(UTC).isoformat(timespec="seconds")
     path, branch = article_path(cfg, ep)
     gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
     pr = gh.open_pr(
@@ -130,10 +198,17 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         cfg.github_base,
         path,
         publish.render_markdown(
-            ep, points, transcription, books=meta["books"], topics=meta["topics"], suffix=cfg.title_suffix_pattern
+            ep,
+            points,
+            transcription,
+            books=meta["books"],
+            topics=meta["topics"],
+            suffix=cfg.title_suffix_pattern,
+            text=text,
+            generated=now,
         ),
         publish.display_title(ep.title, cfg.title_suffix_pattern),
-        publish.pr_body(ep, transcription, problems),
+        publish.pr_body(ep, transcription, problems, changes=changes, review=review),
     )
     if problems or not cfg.auto_merge:
         status = "review"
@@ -151,7 +226,8 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         "date": ep.date,
         "problems": problems,
         "metadata_version": cfg.metadata_version,
-        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "id": Path(path).stem,
+        "at": now,
     }
 
 

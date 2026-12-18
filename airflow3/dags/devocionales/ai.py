@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
@@ -48,45 +49,19 @@ def _parse_json(content: str):
     return json.loads(content)
 
 
-def _parse_points(content: str) -> list[str]:
-    data = _parse_json(content)
-    points = data.get("puntos") if isinstance(data, dict) else data
-    if not isinstance(points, list):
-        raise ValueError("LLM answer has no 'puntos' list")
-    return [re.sub(r"\s+", " ", str(p)).strip(" -•\t") for p in points if str(p).strip()]
-
-
 class LLMUnavailable(Exception):
     """The LLM cannot answer now (rate limit, server error, network): try again in a later run."""
 
 
-def summarize(
-    transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
-) -> list[str]:
-    """Key points only (kept for callers that do not need the metadata)."""
-    return summarize_full(transcript, title, base_url, model, api_key, n_min, n_max)["points"]
-
-
-def summarize_full(
-    transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
-) -> dict:
-    """{"points", "books", "topics"}: books and topics are validated against fixed lists."""
-    prompt = (
-        f"Título del devocional: {title}\n\n"
-        f"1. Escribe entre {n_min} y {n_max} puntos clave de este devocional (frases breves).\n"
-        "2. Lista los libros de la Biblia que se citan o leen en la transcripción, con su nombre en español "
-        "(por ejemplo «Isaías», «1 Corintios»). Solo los que se nombran; si no se nombra ninguno, lista vacía.\n"
-        f"3. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
-        'Responde solo con JSON de la forma {"puntos": ["..."], "libros": ["..."], "temas": ["..."]}.\n\n'
-        f"Transcripción:\n{transcript}"
-    )
+def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature: float = 0.2):
+    """One chat completion asking for JSON. Raises LLMUnavailable when the LLM cannot answer now."""
     try:
         r = requests.post(
             f"{base_url.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "model": model,
-                "temperature": 0.2,
+                "temperature": temperature,
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             },
@@ -101,13 +76,117 @@ def summarize_full(
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.
         raise RuntimeError(f"LLM {r.status_code}: {r.text[:300]}")
-    content = r.json()["choices"][0]["message"]["content"]
-    data = _parse_json(content)
-    return {
-        "points": _parse_points(content),
-        "books": biblia.books_in(data.get("libros") or [] if isinstance(data, dict) else [], transcript),
-        "topics": biblia.topics_in(data.get("temas") or [] if isinstance(data, dict) else []),
-    }
+    return _parse_json(r.json()["choices"][0]["message"]["content"])
+
+
+# --- 1. transcript correction ---------------------------------------------------------------------------
+
+CORRECTION_PROMPT = (
+    "Esta es la transcripción automática de un devocional cristiano en español. Corrige SOLO las palabras "
+    "que estén mal transcritas: nombres propios, nombres y libros de la Biblia, lugares y palabras que "
+    "claramente se oyeron mal (por ejemplo «Osías» en vez de «Uzías» si el contexto es Isaías 6). "
+    "No reformules, no resumas, no cambies el orden, no añadas ni quites frases y no corrijas el estilo "
+    "oral. Si no hay nada que corregir, devuelve el texto igual.\n"
+    'Responde solo con JSON de la forma {{"texto": "...", "cambios": ["antes -> después", ...]}}.\n\n'
+    "Título: {title}\n\nTranscripción:\n{text}"
+)
+
+
+def correction_ok(original: str, corrected: str, min_similarity: float = 0.9, max_length_change: float = 0.05):
+    """(ok, reason): the correction may only swap a few words, never rewrite the transcript."""
+    a, b = original.split(), corrected.split()
+    if not b:
+        return False, "corrección vacía"
+    change = abs(len(b) - len(a)) / max(len(a), 1)
+    if change > max_length_change:
+        return False, f"la longitud cambia un {change:.0%}"
+    sim = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    if sim < min_similarity:
+        return False, f"parecido {sim:.2f} < {min_similarity}"
+    return True, f"parecido {sim:.2f}"
+
+
+def correct_transcript(text: str, title: str, base_url: str, model: str, api_key: str) -> tuple[str, list[str]]:
+    """(corrected text, changes). Returns the original text when the answer is not a light correction."""
+    data = chat_json(CORRECTION_PROMPT.format(title=title, text=text), base_url, model, api_key, temperature=0)
+    corrected = re.sub(r"\s+", " ", str(data.get("texto") or "")).strip() if isinstance(data, dict) else ""
+    ok, why = correction_ok(text, corrected)
+    if not ok:
+        log.warning("Transcript correction rejected (%s): keeping the Whisper text", why)
+        return text, []
+    changes = [str(c) for c in (data.get("cambios") or []) if str(c).strip()][:50]
+    log.info("Transcript corrected (%s): %s", why, "; ".join(changes) or "no changes")
+    return corrected, changes
+
+
+# --- 2. summary -----------------------------------------------------------------------------------------
+
+
+def summarize(
+    transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
+) -> list[str]:
+    """Key points only (kept for callers that do not need the metadata)."""
+    return summarize_full(transcript, title, base_url, model, api_key, n_min, n_max)["points"]
+
+
+def _metadata(data, transcript: str) -> dict:
+    """Points, books and topics of an LLM answer, validated against the fixed lists and the transcript."""
+    if not isinstance(data, dict) or not isinstance(data.get("puntos"), list):
+        raise ValueError("LLM answer has no 'puntos' list")
+    points = [re.sub(r"\s+", " ", str(p)).strip(" -•\t") for p in data["puntos"] if str(p).strip()]
+    books = biblia.books_in(data.get("libros") or [], transcript)
+    # Books quoted with a chapter («Josué 22», «Isaías capítulo 6») count even if the LLM missed them.
+    books += [b for b in biblia.books_cited(transcript) if b not in books]
+    return {"points": points, "books": books, "topics": biblia.topics_in(data.get("temas") or [])}
+
+
+def summarize_full(
+    transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
+) -> dict:
+    """{"points", "books", "topics"}: books and topics are validated against fixed lists."""
+    prompt = (
+        f"Título del devocional: {title}\n\n"
+        f"1. Escribe entre {n_min} y {n_max} puntos clave de este devocional (frases breves).\n"
+        "2. Lista TODOS los libros de la Biblia de los que se habla, que se citan o que se leen en la "
+        "transcripción, con su nombre en español (por ejemplo «Isaías», «1 Corintios»). Si se habla de "
+        "varios libros, inclúyelos todos. Solo los que se nombran; si no se nombra ninguno, lista vacía.\n"
+        f"3. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
+        'Responde solo con JSON de la forma {"puntos": ["..."], "libros": ["..."], "temas": ["..."]}.\n\n'
+        f"Transcripción:\n{transcript}"
+    )
+    return _metadata(chat_json(prompt, base_url, model, api_key), transcript)
+
+
+# --- 3. self-review -------------------------------------------------------------------------------------
+
+
+def review_summary(
+    summary: dict, transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
+) -> tuple[dict, str]:
+    """A second prompt checks the summary against the transcript. Returns (summary, reason of the change)."""
+    current = {"puntos": summary["points"], "libros": summary["books"], "temas": summary["topics"]}
+    prompt = (
+        f"Título del devocional: {title}\n\n"
+        "Revisa este resumen generado a partir de la transcripción de abajo:\n"
+        f"{json.dumps(current, ensure_ascii=False)}\n\n"
+        f"Comprueba que: los {n_min}-{n_max} puntos dicen solo lo que dice la transcripción; están todos los "
+        "libros de la Biblia de los que se habla (y ninguno que no se nombre); los temas son de esta lista y "
+        f"encajan: {', '.join(biblia.TOPICS)}.\n"
+        'Si todo está bien responde {"ok": true}. Si no, responde {"ok": false, "motivo": "...", '
+        '"puntos": [...], "libros": [...], "temas": [...]} con el resumen corregido completo.\n\n'
+        f"Transcripción:\n{transcript}"
+    )
+    data = chat_json(prompt, base_url, model, api_key, temperature=0)
+    if not isinstance(data, dict) or data.get("ok") is not False:
+        return summary, ""
+    reason = str(data.get("motivo") or "sin motivo")[:300]
+    try:
+        fixed = _metadata(data, transcript)
+    except ValueError:
+        log.warning("Review asked for changes but gave no valid summary (%s): keeping the first one", reason)
+        return summary, ""
+    log.info("Summary corrected by the review: %s", reason)
+    return fixed, reason
 
 
 # --- simple grounding check -------------------------------------------------------------------------
