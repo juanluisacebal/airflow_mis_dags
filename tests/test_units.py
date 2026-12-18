@@ -227,7 +227,8 @@ def test_gemma_gets_no_system_prompt_nor_json_mode():
 def test_correction_never_adds_placeholders_nor_removes_words():
     from devocionales import ai
 
-    original = "y vi al Señor sentado en un trono Excerso y grime y sus faldas llenaban el templo"
+    intro = "En el año de la muerte del rey Uzías Isaías tuvo una visión que cambió su vida para siempre " * 2
+    original = intro + "y vi al Señor sentado en un trono Excerso y grime y sus faldas llenaban el templo"
     assert ai.correction_ok(original, original.replace("Excerso", "excelso").replace("grime", "sublime"))[0]
     assert not ai.correction_ok(original, original.replace("grime", "[no claro]"))[0]
     assert not ai.correction_ok(original, original.replace(" y grime", ""))[0]
