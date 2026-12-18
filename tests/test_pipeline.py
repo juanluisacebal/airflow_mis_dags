@@ -25,6 +25,8 @@ def settings(world, **over) -> Settings:
         github_api=f"{world.url}/gh",
         min_transcript_words=8 if (HAS_ESPEAK or not HAS_WHISPER) else 0,
         min_point_support=0.6,
+        control_url=f"{world.url}/control",
+        llm_pause_s=0,
     )
     for k, v in over.items():
         setattr(cfg, k, v)
@@ -126,7 +128,8 @@ def test_overloaded_model_falls_back(world):
     [ep] = pipeline.discover(cfg, SECRETS, {})
     world.llm_status, world.llm_ok_models = 503, {"backup-2"}
     entry = pipeline.process(ep, cfg, SECRETS)
-    assert world.llm_models == ["main", "backup-1", "backup-2"]
+    # Once backup-2 answers, the next prompts of the episode go straight to it.
+    assert world.llm_models == ["main", "backup-1", "backup-2", "backup-2", "backup-2"]
     assert entry["status"] == "auto-merge", entry["problems"]
 
 
@@ -144,7 +147,7 @@ def test_retired_model_falls_back(world):
     [ep] = pipeline.discover(cfg, SECRETS, {})
     world.llm_status, world.llm_ok_models = 404, {"ok"}
     assert pipeline.process(ep, cfg, SECRETS)["status"] == "auto-merge"
-    assert world.llm_models == ["retired", "ok"]
+    assert world.llm_models == ["retired", "ok", "ok", "ok"]
 
 
 def test_direct_merge_waits_until_mergeable(world, monkeypatch):
@@ -156,3 +159,55 @@ def test_direct_merge_waits_until_mergeable(world, monkeypatch):
     assert pipeline.process(ep, cfg, SECRETS)["status"] == "merged"
     merges = [c for c in world.calls if c == ("PUT", "/gh/repos/juanluisacebal/es.pazyesperanzaalbacete/pulls/7/merge")]
     assert len(merges) == 3
+
+
+def test_three_prompts_correction_summary_review(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert world.llm_prompts == ["correct", "summary", "review"]
+    assert entry["status"] == "auto-merge", entry["problems"]
+    [md] = world.files.values()
+    assert "automática" not in md and "\ngenerated: " in md
+
+
+def test_light_correction_is_published(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    original = pipeline.cached_transcription(ep, cfg, sources.Inbox(cfg.inbox_url, "inbox-token"), None)["text"]
+    words = original.split()
+    words[3] = "Uzías"
+    world.llm_correction = " ".join(words)
+    pipeline.process(ep, cfg, SECRETS)
+    [md] = world.files.values()
+    assert "Uzías" in md
+
+
+def test_rewritten_transcript_is_rejected(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.llm_correction = "Un texto completamente distinto que resume el devocional con otras palabras."
+    pipeline.process(ep, cfg, SECRETS)
+    [md] = world.files.values()
+    assert "completamente distinto" not in md
+
+
+def test_review_corrects_the_summary(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.process(ep, cfg, SECRETS)  # first run to know the transcript words
+    pts = world.default_points()
+    world.files.clear()
+    world.llm_review = {"ok": False, "motivo": "faltaba un tema", "puntos": pts, "libros": [], "temas": ["fe"]}
+    entry = pipeline.process(ep, cfg, SECRETS)
+    [md] = world.files.values()
+    assert 'topics: ["fe"]' in md
+    assert entry["status"] == "auto-merge"
+
+
+def test_web_control(world):
+    cfg = settings(world)
+    world.control = {"ocultos": ["a"], "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
+    c = pipeline.web_control(cfg, SECRETS)
+    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
+    assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None

@@ -69,6 +69,33 @@ def books_in(names: list, transcript: str) -> list[str]:
     return out
 
 
+_COMMON_WORDS = {"numeros", "hechos", "job", "jueces", "reyes", "cantares", "lamentaciones"}
+
+
+def books_cited(transcript: str) -> list[str]:
+    """Books quoted with a chapter in the transcript («Josué 22», «Isaías capítulo 6», «primera de Corintios 13»).
+
+    Requiring the chapter avoids false hits on ordinary words that are also book names («hechos», «números»).
+    """
+    text = norm(transcript)
+    out: list[str] = []
+    for book in BOOKS:
+        m = re.match(r"(\d) (.+)", norm(book))
+        if m:
+            n, base = m.groups()
+            ords = {"1": "primera|primero|1", "2": "segunda|segundo|2", "3": "tercera|tercero|3"}[n]
+            pat = rf"\b(?:{ords})\s+(?:de\s+|a\s+)?(?:los\s+)?{re.escape(base)}[\s,.:;]+(?:capitulo\s+\w|\d)"
+        else:
+            base = norm(book)
+            alt = "salmos?" if base == "salmos" else re.escape(base)
+            if base in _COMMON_WORDS:  # «los números 5», «los hechos 3»: only «libro de Números 5»
+                alt = rf"libro de {alt}"
+            pat = rf"(?<!\d )(?<!primera de )(?<!segunda de )\b{alt}[\s,.:;]+(?:capitulo\s+\w|\d)"
+        if re.search(pat, text) and book not in out:
+            out.append(book)
+    return out
+
+
 def topics_in(names: list, limit: int = 5) -> list[str]:
     out: list[str] = []
     for raw in names:

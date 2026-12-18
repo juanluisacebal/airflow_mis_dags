@@ -61,6 +61,10 @@ class FakeWorld:
         self.automerge_error = ""
         self.not_mergeable_times = 0
         self.llm_ok_models: set[str] = set()
+        self.llm_correction: str | None = None  # None: the correction prompt returns the text unchanged
+        self.llm_review: dict | None = None  # None: the review prompt answers {"ok": true}
+        self.llm_prompts: list[str] = []
+        self.control = {"ocultos": [], "eliminados": {}}
         self.llm_models: list[str] = []
         self.transcripts: list[str] = []
         self._model = None
@@ -115,6 +119,9 @@ def world(tmp_path):
                 if u.path == "/inbox":
                     return self._send(200, {"pendientes": w.inbox})
                 return self._send(200, raw=w.audio.read_bytes())
+            if u.path == "/control":
+                assert self.headers["Authorization"] == "Bearer inbox-token"
+                return self._send(200, w.control)
             if u.path.endswith("/git/ref/heads/main"):
                 return self._send(200, {"object": {"sha": "base"}})
             if "/contents/" in u.path:
@@ -137,14 +144,23 @@ def world(tmp_path):
                 return self._send(200, result)
             if u.path == "/llm/chat/completions":
                 assert self.headers["Authorization"] == "Bearer llm-key"
-                model = json.loads(body)["model"]
+                req = json.loads(body)
+                model, prompt = req["model"], req["messages"][-1]["content"]
                 w.llm_models.append(model)
                 if w.llm_status != 200 and model not in w.llm_ok_models:
                     return self._send(w.llm_status, {"error": {"message": "quota exceeded"}})
-                points = w.llm_points if w.llm_points is not None else w.default_points()
-                content = json.dumps(
-                    {"puntos": points, "libros": ["Juan"], "temas": ["paz", "nada"]}, ensure_ascii=False
-                )
+                if '{"texto"' in prompt:
+                    w.llm_prompts.append("correct")
+                    text = prompt.split("Transcripción:\n", 1)[1]
+                    answer = {"texto": w.llm_correction if w.llm_correction is not None else text, "cambios": []}
+                elif '{"ok": true}' in prompt:
+                    w.llm_prompts.append("review")
+                    answer = w.llm_review or {"ok": True}
+                else:
+                    w.llm_prompts.append("summary")
+                    points = w.llm_points if w.llm_points is not None else w.default_points()
+                    answer = {"puntos": points, "libros": ["Juan"], "temas": ["paz", "nada"]}
+                content = json.dumps(answer, ensure_ascii=False)
                 return self._send(200, {"choices": [{"message": {"content": content}}]})
             if u.path.endswith("/git/refs"):
                 return self._send(201, {})
@@ -157,6 +173,12 @@ def world(tmp_path):
                     return self._send(200, {"errors": [{"type": "UNPROCESSABLE", "message": w.automerge_error}]})
                 return self._send(200, {"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}})
             return self._send(404, {})
+
+        def do_PATCH(self):  # noqa: N802
+            u = urlparse(self.path)
+            w.calls.append(("PATCH", u.path))
+            self._body()
+            return self._send(200, {})
 
         def do_PUT(self):  # noqa: N802
             u = urlparse(self.path)

@@ -78,6 +78,16 @@ def test_render_markdown_front_matter_and_details():
         "---",
     ]
     assert "<details>" in md and "Hola. Adiós." in md and md.rstrip().endswith("</details>")
+    assert "automática" not in md
+
+
+def test_render_markdown_audio_and_corrected_text():
+    ep = Episode("rss:1", "rss", "T", "2026-09-07", "https://anchor.fm/x.m4a", "https://podcasters.spotify.com/e")
+    md = publish.render_markdown(
+        ep, ["Uno"], {"text": "rey Osías.", "segments": [{"text": "rey Osías."}]}, text="rey Uzías.", generated="g"
+    )
+    assert 'audio: "https://anchor.fm/x.m4a"' in md and 'generated: "g"' in md
+    assert "Uzías" in md and "Osías" not in md
 
 
 def test_paragraphs_group_segments():
@@ -104,11 +114,24 @@ def test_check_transcript():
     assert "muy corta" in ai.check_transcript("", 3)[0]
 
 
-def test_parse_points_accepts_fenced_json():
-    assert ai._parse_points('```json\n{"puntos": ["- Uno", "Dos "]}\n```') == ["Uno", "Dos"]
-    assert ai._parse_points('["a", "b"]') == ["a", "b"]
+def test_metadata_accepts_fenced_json():
+    data = ai._parse_json('```json\n{"puntos": ["- Uno", "Dos "], "libros": ["Isaías"], "temas": ["fe"]}\n```')
+    meta = ai._metadata(data, "Leemos Isaías capítulo 6 y también Josué 22.")
+    assert meta == {"points": ["Uno", "Dos"], "books": ["Isaías", "Josué"], "topics": ["fe"]}
     with pytest.raises(ValueError):
-        ai._parse_points('{"otra": 1}')
+        ai._metadata({"otra": 1}, "")
+
+
+def test_correction_guard():
+    text = "en el año que murió el rey Osías vi yo al Señor sentado sobre un trono alto"
+    assert ai.correction_ok(text, text.replace("Osías", "Uzías"))[0]
+    assert not ai.correction_ok(text, "vi al Señor en un trono")[0]
+    assert not ai.correction_ok(text, text + " y además añado una frase entera nueva aquí")[0]
+
+
+def test_books_cited_with_chapter():
+    t = "En Josué 22 vemos un altar. Isaías, capítulo seis. Primera de Corintios 13. Los hechos 2 y números 5."
+    assert biblia.books_cited(t) == ["Josué", "Isaías", "1 Corintios"]
 
 
 def test_fill_unset_takes_rss_from_defaults():
