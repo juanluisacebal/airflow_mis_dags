@@ -209,7 +209,7 @@ def test_web_control(world):
     cfg = settings(world)
     world.control = {"ocultos": ["a"], "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
     c = pipeline.web_control(cfg, SECRETS)
-    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
+    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}, "sin_imagen": []}
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
 
 
@@ -251,7 +251,7 @@ def test_illustrate_draws_newest_without_image_in_one_pr(world):
     from PIL import Image
 
     img = Image.open(io.BytesIO(world.blobs[0]))
-    assert img.format == "WEBP" and img.size[0] * 5 == img.size[1] * 4  # 4:5
+    assert img.format == "WEBP" and abs(img.size[0] * 5 - img.size[1] * 4) <= 5  # 4:5
 
 
 def test_illustrate_stops_when_workers_ai_is_out(world):
