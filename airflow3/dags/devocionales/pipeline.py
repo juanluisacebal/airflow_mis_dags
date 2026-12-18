@@ -504,7 +504,7 @@ def style_samples(cfg: Settings, secrets: Secrets, budget: dict) -> dict:
                 "id": m,
                 "nombre": v["nombre"],
                 "neuronas": per.get(m) or v["neurons"],
-                "medido": m in per,
+                "medido": m in per or bool(v.get("measured")),
                 "al_dia": int(cfg.image_daily_neurons // (per.get(m) or v["neurons"])),
                 "muestra": made.get(f"modelo-{estilos.slug(m)}", ""),
             }

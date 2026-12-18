@@ -55,37 +55,45 @@ STYLES: dict[str, dict] = {
 }
 DEFAULT_STYLE = "comic"
 
-# kind: how the model takes its input. neurons: estimate per 4:5 image until the samples run measures it.
+# kind: how the model takes its input. neurons: per 4:5 image, measured on 2026-12-18 in the Workers AI
+# analytics (lucid-origin is not reported there: estimated from its price). FLUX.2 and Leonardo answer with
+# the image alone, without usage, so the daily budget relies on these numbers for them.
 MODELS: dict[str, dict] = {
     "@cf/black-forest-labs/flux-2-klein-4b": {
         "nombre": "Klein 4B, limpio y rápido",
         "kind": "multipart",
-        "neurons": 200,
+        "neurons": 104,
+        "measured": True,
     },
     "@cf/black-forest-labs/flux-1-schnell": {
         "nombre": "Schnell, el más rápido",
         "kind": "schnell",
         "neurons": 173,
+        "measured": True,
     },
     "@cf/black-forest-labs/flux-2-klein-9b": {
         "nombre": "Klein 9B, más detalle",
         "kind": "multipart",
-        "neurons": 400,
+        "neurons": 1364,
+        "measured": True,
     },
     "@cf/black-forest-labs/flux-2-dev": {
         "nombre": "FLUX.2 dev, máximo detalle",
         "kind": "multipart",
-        "neurons": 900,
+        "neurons": 6674,
+        "measured": True,
     },
     "@cf/leonardo/lucid-origin": {
         "nombre": "Lucid Origin (Leonardo)",
         "kind": "sized",
-        "neurons": 700,
+        "neurons": 3300,
+        "measured": False,
     },
     "@cf/leonardo/phoenix-1.0": {
         "nombre": "Phoenix (Leonardo)",
         "kind": "sized",
-        "neurons": 600,
+        "neurons": 2776,
+        "measured": True,
     },
 }
 DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
