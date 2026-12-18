@@ -53,6 +53,24 @@ def article_path(cfg: Settings, ep: Episode) -> tuple[str, str]:
     return f"{cfg.content_dir}/{ep.date}-{slug}.md", f"devocional/{ep.date}-{tag}"
 
 
+def summarize_with_fallback(text: str, title: str, cfg: Settings, secrets: Secrets) -> list[str]:
+    """Key points from llm_model, falling back to llm_fallback_models while the LLM is unavailable."""
+    models = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+    for i, model in enumerate(models):
+        try:
+            points = ai.summarize(
+                text, title, cfg.llm_base_url, model, secrets.llm_api_key, cfg.min_points, cfg.max_points
+            )
+            if i:
+                log.info("Summary made with fallback model %s", model)
+            return points
+        except ai.LLMUnavailable as exc:
+            log.warning("Model %s unavailable: %s", model, str(exc)[:120])
+            if i == len(models) - 1:
+                raise
+    raise AssertionError("unreachable")
+
+
 def cached_transcription(ep: Episode, cfg: Settings, inbox, workdir: Path | None) -> dict:
     """Transcribe the episode, reusing an earlier transcript (e.g. when the LLM failed in a previous run)."""
     cache_dir = Path(workdir or tempfile.gettempdir()) / "devocionales-transcripts"
@@ -91,9 +109,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     if not problems:
         if secrets.llm_api_key:
             try:
-                points = ai.summarize(
-                    text, ep.title, cfg.llm_base_url, cfg.llm_model, secrets.llm_api_key, cfg.min_points, cfg.max_points
-                )
+                points = summarize_with_fallback(text, ep.title, cfg, secrets)
                 problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
             except ai.LLMUnavailable:
                 if inbox:

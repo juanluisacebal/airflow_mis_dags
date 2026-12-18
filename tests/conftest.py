@@ -58,6 +58,8 @@ class FakeWorld:
         self.calls: list[tuple[str, str]] = []
         self.llm_points: list[str] | None = None
         self.llm_status = 200
+        self.llm_ok_models: set[str] = set()
+        self.llm_models: list[str] = []
         self.transcripts: list[str] = []
         self._model = None
 
@@ -133,7 +135,9 @@ def world(tmp_path):
                 return self._send(200, result)
             if u.path == "/llm/chat/completions":
                 assert self.headers["Authorization"] == "Bearer llm-key"
-                if w.llm_status != 200:
+                model = json.loads(body)["model"]
+                w.llm_models.append(model)
+                if w.llm_status != 200 and model not in w.llm_ok_models:
                     return self._send(w.llm_status, {"error": {"message": "quota exceeded"}})
                 points = w.llm_points if w.llm_points is not None else w.default_points()
                 content = json.dumps({"puntos": points}, ensure_ascii=False)
