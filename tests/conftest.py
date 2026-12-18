@@ -67,6 +67,11 @@ class FakeWorld:
         self.llm_daily = False
         self.control = {"ocultos": [], "eliminados": {}}
         self.llm_models: list[str] = []
+        self.repo_files: dict[str, str] = {}  # files on the base branch of the web repo
+        self.blobs: list[bytes] = []
+        self.tree: list[dict] = []
+        self.cf_status = 200
+        self.cf_prompts: list[str] = []
         self.transcripts: list[str] = []
         self._model = None
 
@@ -126,7 +131,14 @@ def world(tmp_path):
             if u.path.endswith("/git/ref/heads/main"):
                 return self._send(200, {"object": {"sha": "base"}})
             if "/contents/" in u.path:
+                path = u.path.split("/contents/")[1]
+                if path in w.repo_files:
+                    import base64
+
+                    return self._send(200, {"content": base64.b64encode(w.repo_files[path].encode()).decode()})
                 return self._send(404, {"message": "Not Found"})
+            if "/git/commits/" in u.path:
+                return self._send(200, {"tree": {"sha": "base-tree"}})
             if u.path.endswith("/pulls"):
                 return self._send(200, [])
             return self._send(404, {})
@@ -153,7 +165,13 @@ def world(tmp_path):
                     if w.llm_status == 429 and w.llm_daily:
                         msg += " quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"
                     return self._send(w.llm_status, {"error": {"message": msg}})
-                if '{"texto"' in prompt:
+                if '"scene"' in prompt:
+                    w.llm_prompts.append("scene")
+                    answer = {
+                        "scene": "A family sharing bread at a table",
+                        "alt": "Una familia comparte pan en la mesa",
+                    }
+                elif '{"texto"' in prompt:
                     w.llm_prompts.append("correct")
                     text = prompt.split("Transcripción:\n", 1)[1]
                     answer = {"texto": w.llm_correction if w.llm_correction is not None else text, "cambios": []}
@@ -166,6 +184,31 @@ def world(tmp_path):
                     answer = {"puntos": points, "libros": ["Juan"], "temas": ["paz", "nada"]}
                 content = json.dumps(answer, ensure_ascii=False)
                 return self._send(200, {"choices": [{"message": {"content": content}}]})
+            if "/ai/run/" in u.path:
+                assert self.headers["Authorization"] == "Bearer cf-token"
+                w.cf_prompts.append(json.loads(body)["prompt"])
+                if w.cf_status != 200:
+                    return self._send(w.cf_status, {"errors": [{"message": "limit"}]})
+                import base64
+                import io
+
+                from PIL import Image
+
+                buf = io.BytesIO()
+                Image.new("RGB", (1024, 1024), (230, 180, 60)).save(buf, "JPEG")
+                return self._send(
+                    200, {"result": {"image": base64.b64encode(buf.getvalue()).decode()}, "success": True}
+                )
+            if u.path.endswith("/git/blobs"):
+                import base64
+
+                w.blobs.append(base64.b64decode(json.loads(body)["content"]))
+                return self._send(201, {"sha": f"blob{len(w.blobs)}"})
+            if u.path.endswith("/git/trees"):
+                w.tree = json.loads(body)["tree"]
+                return self._send(201, {"sha": "tree1"})
+            if u.path.endswith("/git/commits"):
+                return self._send(201, {"sha": "commit1"})
             if u.path.endswith("/git/refs"):
                 return self._send(201, {})
             if u.path.endswith("/pulls"):

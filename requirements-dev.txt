@@ -2,6 +2,7 @@
 pytest==8.4.2
 ruff==0.17.8
 requests>=2.31
+pillow>=11  # images of the devotionals (WebP); the Airflow image ships it too
 # Real transcription in the pipeline test (Whisper tiny), like the transcriber service of airflow-server.
 faster-whisper==1.2.1
 av==18.0.0  # faster-whisper 1.2.1 needs av.open(metadata_errors=...), removed in PyAV 19

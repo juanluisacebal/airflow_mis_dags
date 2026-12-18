@@ -25,3 +25,6 @@ def test_dagbag_has_no_import_errors():
     assert dag.timetable.summary == "0 * * * *"
     assert str(dag.timetable._timezone.name) == "Europe/Madrid"
     assert dag.max_active_runs == 1
+
+    img = bag.get_dag("devocionales_imagenes")
+    assert img is not None and img.timetable.summary == "30 * * * *"

@@ -23,8 +23,10 @@ from devocionales.sources import Episode
 log = logging.getLogger(__name__)
 
 
-def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
-    """New episodes from the RSS feed and the inbox that are not in the processed registry."""
+def discover(cfg: Settings, secrets: Secrets, processed: dict, first: set[str] | None = None) -> list[Episode]:
+    """New episodes from the RSS feed and the inbox that are not in the processed registry.
+
+    Keys in `first` (regenerate requests from the admin) go before everything else."""
     found: list[Episode] = []
     if cfg.rss_url:
         try:
@@ -44,6 +46,7 @@ def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
         log.warning("Inbox skipped: Variable devocionales_inbox_token is not set")
 
     new = [e for e in found if e.key not in processed]
+    new.sort(key=lambda e: e.key not in (first or set()))  # stable: the rest keep their order
     log.info("Found %d episodes, %d new; processing up to %d", len(found), len(new), cfg.max_episodes_per_run)
     return new[: cfg.max_episodes_per_run]
 
@@ -136,14 +139,20 @@ def article_id(cfg: Settings, key: str, title: str, date: str) -> str:
 
 
 def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
-    """{"ocultos": [id], "eliminados": {id: iso datetime}} from the web admin, or None if unreachable."""
+    """{"ocultos": {id}, "eliminados": {id: iso datetime}, "sin_imagen": [{id, titulo, puntos}]} from the web
+    admin (published devotionals without image, newest first), or None if unreachable."""
     if not (cfg.control_url and secrets.inbox_token):
         return None
     try:
         r = requests.get(cfg.control_url, headers={"Authorization": f"Bearer {secrets.inbox_token}"}, timeout=30)
         r.raise_for_status()
         data = r.json()
-        return {"ocultos": set(data.get("ocultos") or []), "eliminados": dict(data.get("eliminados") or {})}
+        return {
+            "ocultos": set(data.get("ocultos") or []),
+            "eliminados": dict(data.get("eliminados") or {}),
+            "regenerar": dict(data.get("regenerar") or {}),
+            "sin_imagen": list(data.get("sin_imagen") or []),
+        }
     except Exception:
         log.exception("Could not read hidden/deleted devotionals from the web")
         return None
@@ -279,3 +288,98 @@ def report_failure(ep: Episode, cfg: Settings, secrets: Secrets, error: str) -> 
         sources.Inbox(cfg.inbox_url, secrets.inbox_token).report(ep.inbox_id, "error", nota=error[:300])
     except Exception:
         log.exception("Could not report the failure to the inbox")
+
+
+def sample_images(cfg: Settings, secrets: Secrets, models: list[str], fallback: dict | None = None) -> dict:
+    """Draw the newest devotional without image once per model, without publishing anything (to compare
+    models). Returns {"id", "alt", "scene", "images": {model: base64 WebP 1080x1350 or error}}."""
+    import base64
+
+    from devocionales import imagenes
+
+    control = web_control(cfg, secrets)
+    queue = (control or {}).get("sin_imagen") or ([fallback] if fallback else [])
+    if not queue:
+        return {}
+    d = queue[0]
+    sc = LLM(cfg, secrets)(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [])
+    out = {"id": d["id"], "alt": sc["alt"], "scene": sc["scene"], "images": {}}
+    for model in models:
+        try:
+            raw = imagenes.draw(
+                imagenes.STYLE + sc["scene"], cfg.cf_account_id, secrets.cf_ai_token, model, cfg.image_steps, cfg.cf_api
+            )
+            out["images"][model] = base64.b64encode(imagenes.to_webp(raw)[0]).decode()
+            log.info("Sample with %s: %d KB", model, len(raw) // 1024)
+        except Exception as exc:
+            out["images"][model] = f"error: {str(exc)[:300]}"
+            log.warning("Sample with %s failed: %s", model, exc)
+    return out
+
+
+def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict], bool]:
+    """Draw up to `limit` images for published devotionals without one (newest first) and publish them in
+    one PR, touching only the image fields of each article. Returns ([{id, image, alt}], quota_out): it stops
+    early, keeping what is done, if a model is unavailable; quota_out means no more images until 00:00 UTC."""
+    from devocionales import imagenes
+
+    if limit <= 0:
+        return [], False
+    control = web_control(cfg, secrets)
+    if control is None:
+        log.warning("Web control API unreachable: no images this run")
+        return [], False
+    queue = [d for d in control["sin_imagen"] if d.get("id") not in control["ocultos"]][:limit]
+    log.info("%d devotionals without image; drawing %d", len(control["sin_imagen"]), len(queue))
+    if not queue:
+        return [], False
+    gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
+    llm = LLM(cfg, secrets)
+    files: dict[str, bytes] = {}
+    done: list[dict] = []
+    quota_out = False
+    for d in queue:
+        aid = d["id"]
+        try:
+            sc = llm(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [])
+            raw = imagenes.draw(
+                imagenes.STYLE + sc["scene"],
+                cfg.cf_account_id,
+                secrets.cf_ai_token,
+                cfg.image_model,
+                cfg.image_steps,
+                cfg.cf_api,
+            )
+        except (ai.LLMUnavailable, imagenes.ImageUnavailable) as exc:
+            quota_out = getattr(exc, "quota", False)
+            log.warning("Stopping at %s%s: %s", aid, " for today" if quota_out else "", str(exc)[:200])
+            break
+        main, thumb = imagenes.to_webp(raw)
+        tag, at = imagenes.stamp()
+        img, mini = f"{imagenes.IMG_DIR}/{aid}.{tag}.webp", f"{imagenes.IMG_DIR}/{aid}.{tag}.thumb.webp"
+        md_path = f"{cfg.content_dir}/{aid}.md"
+        md = imagenes.with_image(
+            gh.read_file(md_path, cfg.github_base),
+            {
+                "image": "/" + img.removeprefix("public/"),
+                "image_thumb": "/" + mini.removeprefix("public/"),
+                "image_alt": sc["alt"],
+                "image_at": at,
+            },
+        )
+        files.update({img: main, mini: thumb, md_path: md.encode()})
+        done.append({"id": aid, "image": img, "alt": sc["alt"], "scene": sc["scene"]})
+        log.info("Image for %s: %s (%d KB)", aid, sc["alt"], len(main) // 1024)
+    if not done:
+        return [], quota_out
+    title = f"Devocionales: {len(done)} ilustración{'es' if len(done) > 1 else ''}"
+    body = "\n".join(
+        [f"Ilustraciones generadas con `{cfg.image_model}` (Cloudflare Workers AI), 4:5 en WebP:", ""]
+        + [f"- `{x['id']}`: {publish.md_text(x['alt'])}" for x in done]
+        + ["", "_PR abierto por el DAG `devocionales_imagenes` de airflow3._"]
+    )
+    pr = gh.open_pr_files(f"imagenes/{imagenes.stamp()[0]}", cfg.github_base, files, title, body)
+    if cfg.auto_merge:
+        gh.enable_auto_merge(pr)
+    log.info("Images PR: %s", pr.get("html_url"))
+    return done, quota_out

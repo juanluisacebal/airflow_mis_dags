@@ -33,7 +33,7 @@ def settings(world, **over) -> Settings:
     return cfg
 
 
-SECRETS = Secrets(llm_api_key="llm-key", github_token="gh-token", inbox_token="inbox-token")
+SECRETS = Secrets(llm_api_key="llm-key", github_token="gh-token", inbox_token="inbox-token", cf_ai_token="cf-token")
 
 
 def test_discover_without_rss_reads_the_inbox(world, caplog):
@@ -209,7 +209,7 @@ def test_web_control(world):
     cfg = settings(world)
     world.control = {"ocultos": ["a"], "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
     c = pipeline.web_control(cfg, SECRETS)
-    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
+    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}, "regenerar": {}, "sin_imagen": []}
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
 
 
@@ -224,3 +224,60 @@ def test_daily_quota_model_is_skipped_until_reset(world):
     world.files.clear()
     pipeline.process(ep, cfg, SECRETS)  # next hourly run: flash is not tried again
     assert "flash" not in world.llm_models
+
+
+ARTICLE = '---\ntitle: "Ver al Dios santo"\ndate: 2026-09-07\npoints: ["a"]\n---\n\n<details>x</details>\n'
+
+
+def test_illustrate_draws_newest_without_image_in_one_pr(world):
+    cfg = settings(world, cf_api=f"{world.url}/cf", content_dir="src/content/devocionales")
+    world.control = {
+        "ocultos": ["oculto"],
+        "eliminados": {},
+        "sin_imagen": [{"id": i, "titulo": i, "puntos": ["p"]} for i in ("oculto", "a", "b", "c", "d")],
+    }
+    for i in "abcd":
+        world.repo_files[f"src/content/devocionales/{i}.md"] = ARTICLE
+    done, quota_out = pipeline.illustrate(cfg, SECRETS, 3)
+    assert not quota_out
+    assert [d["id"] for d in done] == ["a", "b", "c"]  # hidden skipped, capped at 3
+    assert len(world.cf_prompts) == 3 and "no text" in world.cf_prompts[0]
+    paths = [t["path"] for t in world.tree]
+    assert len(paths) == 9 and len(world.prs) == 1
+    md = world.blobs[paths.index("src/content/devocionales/a.md")].decode()
+    assert 'image: "/devocionales/img/a.' in md and 'image_alt: "Una familia comparte pan en la mesa"' in md
+    import io
+
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(world.blobs[0]))
+    assert img.format == "WEBP" and abs(img.size[0] * 5 - img.size[1] * 4) <= 5  # 4:5
+
+
+def test_illustrate_stops_when_workers_ai_is_out(world):
+    cfg = settings(world, cf_api=f"{world.url}/cf")
+    world.control = {"ocultos": [], "eliminados": {}, "sin_imagen": [{"id": "a", "titulo": "a", "puntos": []}]}
+    world.cf_status = 429
+    assert pipeline.illustrate(cfg, SECRETS, 3) == ([], True)
+    assert world.prs == []
+    assert pipeline.illustrate(cfg, SECRETS, 0) == ([], False)
+
+
+def test_sample_images_publishes_nothing(world):
+    cfg = settings(world, cf_api=f"{world.url}/cf")
+    world.control = {"ocultos": [], "eliminados": {}}
+    fallback = {"id": "muestra", "titulo": "Ver al Dios santo", "puntos": ["Isaías vio al Señor"]}
+    out = pipeline.sample_images(cfg, SECRETS, ["m1", "m2"], fallback)
+    assert out["id"] == "muestra" and set(out["images"]) == {"m1", "m2"}
+    assert world.prs == [] and len(world.cf_prompts) == 2
+
+
+def test_regenerate_requests_go_before_the_backlog(world, monkeypatch):
+    rss = [
+        sources.Episode(key=f"rss:{n}", source="rss", title=f"Ep {n}", date="2026-05-0" + str(n), audio_url="")
+        for n in (1, 2, 3)
+    ]
+    monkeypatch.setattr(sources, "fetch_rss", lambda url, since="": rss)
+    cfg = settings(world, rss_url="https://feed/rss", max_episodes_per_run=2, inbox_url="")
+    keys = [e.key for e in pipeline.discover(cfg, SECRETS, {}, first={"rss:1"})]
+    assert keys == ["rss:1", "rss:3"]

@@ -21,51 +21,16 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
-from airflow.sdk import Variable, dag, task
+from airflow.sdk import dag, task
 from airflow.timetables.trigger import CronTriggerTimetable
 
 from devocionales import pipeline
 from devocionales.ai import LLMUnavailable
-from devocionales.config import CONFIG_VARIABLE, SECRET_VARIABLES, STATE_VARIABLE, Secrets, Settings
 from devocionales.sources import Episode
+from devocionales.variables import load_secrets, load_settings, load_state, save_entry
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
-
-
-def load_settings() -> Settings:
-    raw = Variable.get(CONFIG_VARIABLE, default=None, deserialize_json=True)
-    cfg = Settings.from_dict(raw)
-    if raw is None:
-        # First run: create the Variable with the defaults so it can be edited in the UI.
-        Variable.set(CONFIG_VARIABLE, cfg.to_dict(), serialize_json=True)
-        log.info("Created Variable %s with the default settings", CONFIG_VARIABLE)
-    elif "rss_url" not in cfg.extra.get("_filled", []):
-        # The Variable was created while the RSS was not known yet: take the feed once from the code
-        # defaults. "_filled" records it, so emptying rss_url later in the UI really disables the RSS.
-        filled = cfg.fill_unset(("rss_url",))
-        cfg.extra["_filled"] = sorted(set(cfg.extra.get("_filled", [])) | {"rss_url"})
-        Variable.set(CONFIG_VARIABLE, cfg.to_dict(), serialize_json=True)
-        log.info("Variable %s updated from code defaults: %s", CONFIG_VARIABLE, filled or "nothing to fill")
-    return cfg
-
-
-def load_secrets() -> Secrets:
-    values = {k: (Variable.get(v, default="") or "").strip() for k, v in SECRET_VARIABLES.items()}
-    # Only names and lengths: an empty or very short value (Airflow warns "too short" and does not mask
-    # it) is a secret set wrong on the server.
-    log.info("Secret Variables (length): %s", {SECRET_VARIABLES[k]: len(v) for k, v in values.items()})
-    return Secrets(**values)
-
-
-def load_state() -> dict:
-    return Variable.get(STATE_VARIABLE, default={}, deserialize_json=True) or {}
-
-
-def save_entry(key: str, entry: dict) -> None:
-    state = load_state()
-    state[key] = entry
-    Variable.set(STATE_VARIABLE, state, serialize_json=True)
 
 
 @dag(
@@ -95,6 +60,14 @@ def devocionales_pipeline():
             if not (k.startswith("rss:") and v.get("pr") and control is not None):
                 return False  # inbox audio is gone once published
             aid = v.get("id") or pipeline.article_id(cfg, k, v.get("title", ""), v.get("date", ""))
+            # «Regenerar» in the admin: a new version while the current one stays visible. Also for hidden
+            # ones (they stay hidden: that flag lives in the web), and before the backlog.
+            asked = control.get("regenerar", {}).get(aid, "")
+            if asked and asked > v.get("at", ""):
+                log.info("%s: regenerate requested in the admin, processing it again first", aid)
+                pipeline.forget_transcript(k)
+                first.add(k)
+                return True
             if aid in control["ocultos"]:
                 return False
             # Only a devotional deleted in the admin is processed again: published ones are never
@@ -106,12 +79,13 @@ def devocionales_pipeline():
                 return True
             return False
 
+        first: set[str] = set()
         done = {
             k: v
             for k, v in state.items()
             if (v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS) and not redo(k, v)
         }
-        return [e.to_dict() for e in pipeline.discover(cfg, secrets, done)]
+        return [e.to_dict() for e in pipeline.discover(cfg, secrets, done, first)]
 
     # One episode at a time: transcription takes most of the CPU of the server.
     @task(max_active_tis_per_dagrun=1, execution_timeout=timedelta(hours=8))
