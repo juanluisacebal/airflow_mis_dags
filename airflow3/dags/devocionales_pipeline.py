@@ -51,7 +51,11 @@ def load_settings() -> Settings:
 
 
 def load_secrets() -> Secrets:
-    return Secrets(**{k: (Variable.get(v, default="") or "").strip() for k, v in SECRET_VARIABLES.items()})
+    values = {k: (Variable.get(v, default="") or "").strip() for k, v in SECRET_VARIABLES.items()}
+    # Only names and lengths: an empty or very short value (Airflow warns "too short" and does not mask
+    # it) is a secret set wrong on the server.
+    log.info("Secret Variables (length): %s", {SECRET_VARIABLES[k]: len(v) for k, v in values.items()})
+    return Secrets(**values)
 
 
 def load_state() -> dict:
