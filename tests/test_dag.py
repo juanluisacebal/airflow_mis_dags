@@ -17,7 +17,7 @@ def test_dagbag_has_no_import_errors():
     except ImportError:  # Airflow < 3.1
         from airflow.models.dagbag import DagBag
 
-    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    bag = DagBag(dag_folder=str(DAGS))
     assert bag.import_errors == {}
     dag = bag.get_dag("devocionales_pipeline")
     assert dag is not None

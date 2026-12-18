@@ -37,6 +37,7 @@ jobs:
     env:
       AIRFLOW_VERSION: "3.4.0"
       AIRFLOW_HOME: ${{ github.workspace }}/.airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
