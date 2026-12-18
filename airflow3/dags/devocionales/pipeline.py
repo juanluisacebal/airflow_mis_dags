@@ -214,7 +214,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     if not problems:
         if secrets.llm_api_key:
             llm = LLM(cfg, secrets)
-            fix_llm = LLM(cfg, secrets, cfg.llm_correct_models)
+            fix_llm = LLM(cfg, secrets, cfg.llm_correct_models) if cfg.llm_correct_models else llm
             try:
                 # 1. Fix misheard words only (guarded in ai.correction_ok); 2. summary; 3. self-review.
                 if cfg.correct_transcript:
