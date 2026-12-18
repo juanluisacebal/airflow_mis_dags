@@ -255,6 +255,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
             suffix=cfg.title_suffix_pattern,
             text=text,
             generated=now,
+            summary=meta.get("summary", ""),
         ),
         publish.display_title(ep.title, cfg.title_suffix_pattern),
         publish.pr_body(ep, transcription, problems, changes=changes, review=review),

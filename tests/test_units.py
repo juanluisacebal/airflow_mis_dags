@@ -192,3 +192,17 @@ def test_with_image_replaces_previous_fields():
         md, {"image": "/i.webp", "image_thumb": "/t.webp", "image_alt": "Un «altar»", "image_at": "t"}
     )
     assert out.count("image:") == 1 and 'image_alt: "Un «altar»"' in out and out.endswith("\n---\n\nbody\n")
+
+
+def test_metadata_drops_point_repeating_the_summary():
+    from devocionales import ai
+
+    data = {
+        "resumen": "Isaías reconoció que estaba perdido ante la santidad de Dios.",
+        "puntos": ["Isaías reconoció que estaba perdido ante la santidad de Dios", "Dios limpia al que se humilla"],
+        "libros": [],
+        "temas": [],
+    }
+    meta = ai._metadata(data, "Isaías")
+    assert meta["summary"].startswith("Isaías reconoció")
+    assert meta["points"] == ["Dios limpia al que se humilla"]

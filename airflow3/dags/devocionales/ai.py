@@ -146,7 +146,15 @@ def _metadata(data, transcript: str) -> dict:
     books = biblia.books_in(data.get("libros") or [], transcript)
     # Books quoted with a chapter («Josué 22», «Isaías capítulo 6») count even if the LLM missed them.
     books += [b for b in biblia.books_cited(transcript) if b not in books]
-    return {"points": points, "books": books, "topics": biblia.topics_in(data.get("temas") or [])}
+    summary = re.sub(r"\s+", " ", str(data.get("resumen") or "")).strip()
+    # The one-sentence summary is shown above the points: a point that repeats it is dropped.
+    if summary:
+        points = [p for p in points if _similar(p, summary) < 0.8]
+    return {"summary": summary, "points": points, "books": books, "topics": biblia.topics_in(data.get("temas") or [])}
+
+
+def _similar(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.lower().split(), b.lower().split()).ratio()
 
 
 def summarize_full(
@@ -155,12 +163,15 @@ def summarize_full(
     """{"points", "books", "topics"}: books and topics are validated against fixed lists."""
     prompt = (
         f"Título del devocional: {title}\n\n"
-        f"1. Escribe entre {n_min} y {n_max} puntos clave de este devocional (frases breves).\n"
-        "2. Lista TODOS los libros de la Biblia de los que se habla, que se citan o que se leen en la "
+        "1. Escribe un resumen de UNA frase con la idea central del devocional.\n"
+        f"2. Escribe entre {n_min} y {n_max} puntos clave (frases breves) que desarrollen el devocional. "
+        "Ningún punto puede repetir el resumen ni decir lo mismo con otras palabras.\n"
+        "3. Lista TODOS los libros de la Biblia de los que se habla, que se citan o que se leen en la "
         "transcripción, con su nombre en español (por ejemplo «Isaías», «1 Corintios»). Si se habla de "
         "varios libros, inclúyelos todos. Solo los que se nombran; si no se nombra ninguno, lista vacía.\n"
-        f"3. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
-        'Responde solo con JSON de la forma {"puntos": ["..."], "libros": ["..."], "temas": ["..."]}.\n\n'
+        f"4. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
+        'Responde solo con JSON de la forma {"resumen": "...", "puntos": ["..."], "libros": ["..."], '
+        '"temas": ["..."]}.\n\n'
         f"Transcripción:\n{transcript}"
     )
     return _metadata(chat_json(prompt, base_url, model, api_key), transcript)
@@ -173,16 +184,22 @@ def review_summary(
     summary: dict, transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
 ) -> tuple[dict, str]:
     """A second prompt checks the summary against the transcript. Returns (summary, reason of the change)."""
-    current = {"puntos": summary["points"], "libros": summary["books"], "temas": summary["topics"]}
+    current = {
+        "resumen": summary.get("summary", ""),
+        "puntos": summary["points"],
+        "libros": summary["books"],
+        "temas": summary["topics"],
+    }
     prompt = (
         f"Título del devocional: {title}\n\n"
         "Revisa este resumen generado a partir de la transcripción de abajo:\n"
         f"{json.dumps(current, ensure_ascii=False)}\n\n"
-        f"Comprueba que: los {n_min}-{n_max} puntos dicen solo lo que dice la transcripción; están todos los "
+        f"Comprueba que: el resumen y los {n_min}-{n_max} puntos dicen solo lo que dice la transcripción; "
+        "ningún punto repite el resumen (ni lo dice con otras palabras); están todos los "
         "libros de la Biblia de los que se habla (y ninguno que no se nombre); los temas son de esta lista y "
         f"encajan: {', '.join(biblia.TOPICS)}.\n"
         'Si todo está bien responde {"ok": true}. Si no, responde {"ok": false, "motivo": "...", '
-        '"puntos": [...], "libros": [...], "temas": [...]} con el resumen corregido completo.\n\n'
+        '"resumen": "...", "puntos": [...], "libros": [...], "temas": [...]} con todo corregido.\n\n'
         f"Transcripción:\n{transcript}"
     )
     data = chat_json(prompt, base_url, model, api_key, temperature=0)
