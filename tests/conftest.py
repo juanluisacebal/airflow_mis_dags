@@ -72,6 +72,8 @@ class FakeWorld:
         self.tree: list[dict] = []
         self.cf_status = 200
         self.cf_prompts: list[str] = []
+        self.cf_models: list[str] = []
+        self.cf_neurons = 150.0
         self.transcripts: list[str] = []
         self._model = None
 
@@ -190,7 +192,12 @@ def world(tmp_path):
                 return self._send(200, {"choices": [{"message": {"content": content}}]})
             if "/ai/run/" in u.path:
                 assert self.headers["Authorization"] == "Bearer cf-token"
-                w.cf_prompts.append(json.loads(body)["prompt"])
+                w.cf_models.append(u.path.split("/ai/run/", 1)[1])
+                if self.headers.get("Content-Type", "").startswith("multipart/"):  # FLUX.2: form fields
+                    text = body.decode() if isinstance(body, bytes) else body
+                    w.cf_prompts.append(text.split('name="prompt"', 1)[1].split("\r\n\r\n", 1)[1].split("\r\n--", 1)[0])
+                else:
+                    w.cf_prompts.append(json.loads(body)["prompt"])
                 if w.cf_status != 200:
                     return self._send(w.cf_status, {"errors": [{"message": "limit"}]})
                 import base64
@@ -201,7 +208,12 @@ def world(tmp_path):
                 buf = io.BytesIO()
                 Image.new("RGB", (1024, 1024), (230, 180, 60)).save(buf, "JPEG")
                 return self._send(
-                    200, {"result": {"image": base64.b64encode(buf.getvalue()).decode()}, "success": True}
+                    200,
+                    {
+                        "result": {"image": base64.b64encode(buf.getvalue()).decode()},
+                        "usage": {"neurons": w.cf_neurons},
+                        "success": True,
+                    },
                 )
             if u.path.endswith("/git/blobs"):
                 import base64

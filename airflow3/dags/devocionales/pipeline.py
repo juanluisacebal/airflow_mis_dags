@@ -153,6 +153,7 @@ def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
             "ocultos": set(data.get("ocultos") or []),
             "eliminados": dict(data.get("eliminados") or {}),
             "regenerar": dict(data.get("regenerar") or {}),
+            "imagen_estilo": dict(data.get("imagen_estilo") or {}),
             # None (not []) when the web does not send the image queue (older web): the images DAG must fail
             # instead of thinking there is nothing to draw.
             "sin_imagen": list(data["sin_imagen"]) if isinstance(data.get("sin_imagen"), list) else None,
@@ -338,12 +339,25 @@ def sample_images(cfg: Settings, secrets: Secrets, models: list[str], fallback: 
     return out
 
 
-def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict], bool]:
-    """Draw up to `limit` images for published devotionals without one (newest first) and publish them in
-    one PR, touching only the image fields of each article. Returns ([{id, image, alt}], quota_out): it stops
-    early, keeping what is done, if a model is unavailable; quota_out means no more images until 00:00 UTC."""
-    from devocionales import imagenes
+def _neurons_for(model: str, budget: dict) -> float:
+    from devocionales import estilos
 
+    return float(budget.get("per_model", {}).get(model) or estilos.MODELS.get(model, {}).get("neurons") or 1000)
+
+
+def illustrate(cfg: Settings, secrets: Secrets, limit: int, budget: dict | None = None) -> tuple[list[dict], bool]:
+    """Draw up to `limit` images for published devotionals without one (regenerate requests first, then
+    newest first) and publish them in one PR, touching only the image fields of each article.
+
+    `budget` ({"neurons": used today, "per_model": {model: neurons per image}}) is updated in place: it stops
+    when the next image would go over the free daily neurons. Style and model come from the web admin
+    (control API), per devotional if a regeneration asked for one. Returns ([{id, image, alt}], out_for_today).
+    """
+    from devocionales import estilos, imagenes
+
+    budget = budget if budget is not None else {}
+    budget.setdefault("neurons", 0.0)
+    budget.setdefault("per_model", {})
     if limit <= 0:
         return [], False
     control = web_control(cfg, secrets)
@@ -355,27 +369,43 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict],
     log.info("%d devotionals without image; drawing %d", len(control["sin_imagen"]), len(queue))
     if not queue:
         return [], False
+    chosen = control.get("imagen_estilo") or {}
     gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
     llm = LLM(cfg, secrets)
     files: dict[str, bytes] = {}
     done: list[dict] = []
-    quota_out = False
+    out = False
     for d in queue:
         aid = d["id"]
+        style = estilos.pick([d.get("estilo"), chosen.get("dibujo")], estilos.STYLES, cfg.image_style)
+        model = estilos.pick([d.get("modelo"), chosen.get("modelo")], estilos.MODELS, cfg.image_model)
+        need = _neurons_for(model, budget)
+        if budget["neurons"] + need > cfg.image_daily_neurons:
+            log.info(
+                "Next image needs ~%.0f neurons and %.0f of %d are used: done for today",
+                need,
+                budget["neurons"],
+                cfg.image_daily_neurons,
+            )
+            out = True
+            break
         try:
             sc = llm(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [])
-            raw = imagenes.draw(
-                imagenes.STYLE + sc["scene"],
+            raw, used = imagenes.draw_measured(
+                estilos.style_prompt(style) + sc["scene"],
                 cfg.cf_account_id,
                 secrets.cf_ai_token,
-                cfg.image_model,
+                model,
                 cfg.image_steps,
                 cfg.cf_api,
             )
         except (ai.LLMUnavailable, imagenes.ImageUnavailable) as exc:
-            quota_out = getattr(exc, "quota", False)
-            log.warning("Stopping at %s%s: %s", aid, " for today" if quota_out else "", str(exc)[:200])
+            out = getattr(exc, "quota", False)
+            log.warning("Stopping at %s%s: %s", aid, " for today" if out else "", str(exc)[:200])
             break
+        if used:
+            budget["per_model"][model] = round(used, 1)
+        budget["neurons"] = round(budget["neurons"] + (used or need), 1)
         main, thumb = imagenes.to_webp(raw)
         tag, at = imagenes.stamp()
         img, mini = f"{imagenes.IMG_DIR}/{aid}.{tag}.webp", f"{imagenes.IMG_DIR}/{aid}.{tag}.thumb.webp"
@@ -390,18 +420,102 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict],
             },
         )
         files.update({img: main, mini: thumb, md_path: md.encode()})
-        done.append({"id": aid, "image": img, "alt": sc["alt"], "scene": sc["scene"]})
-        log.info("Image for %s: %s (%d KB)", aid, sc["alt"], len(main) // 1024)
+        done.append({"id": aid, "image": img, "alt": sc["alt"], "scene": sc["scene"], "style": style, "model": model})
+        log.info(
+            "Image for %s (%s, %s, %s neurons): %s (%d KB)",
+            aid,
+            style,
+            model,
+            used or f"~{need:.0f}",
+            sc["alt"],
+            len(main) // 1024,
+        )
     if not done:
-        return [], quota_out
+        return [], out
     title = f"Devocionales: {len(done)} ilustración{'es' if len(done) > 1 else ''}"
     body = "\n".join(
-        [f"Ilustraciones generadas con `{cfg.image_model}` (Cloudflare Workers AI), 4:5 en WebP:", ""]
-        + [f"- `{x['id']}`: {publish.md_text(x['alt'])}" for x in done]
+        ["Ilustraciones generadas con Cloudflare Workers AI, 4:5 en WebP:", ""]
+        + [f"- `{x['id']}` ({x['style']}, `{x['model']}`): {publish.md_text(x['alt'])}" for x in done]
         + ["", "_PR abierto por el DAG `devocionales_imagenes` de airflow3._"]
     )
     pr = gh.open_pr_files(f"imagenes/{imagenes.stamp()[0]}", cfg.github_base, files, title, body)
     if cfg.auto_merge:
+        status = gh.enable_auto_merge(pr)
+        log.info("Images PR %s: %s", pr.get("html_url"), status)
+    else:
+        log.info("Images PR: %s", pr.get("html_url"))
+    return done, out
+
+
+SAMPLE_SCENE = (
+    "A shepherd walking with his sheep along a path on a green hillside at sunrise, a small village in the distance."
+)
+SAMPLES_DIR = "public/devocionales/estilos"
+CATALOG_PATH = "src/lib/estilos-imagen.json"
+
+
+def style_samples(cfg: Settings, secrets: Secrets, budget: dict) -> dict:
+    """One sample per drawing style (default model) and per model (default style), all of the same scene,
+    plus the catalogue with the neurons measured per model, published to the web repo for the admin."""
+    import json as _json
+
+    from devocionales import estilos, imagenes
+
+    budget.setdefault("neurons", 0.0)
+    budget.setdefault("per_model", {})
+    jobs = [("dibujo", k, k, cfg.image_model) for k in estilos.STYLES]
+    jobs += [("modelo", estilos.slug(m), cfg.image_style, m) for m in estilos.MODELS]
+    files: dict[str, bytes] = {}
+    made: dict[str, str] = {}
+    for kind, key, style, model in jobs:
+        need = _neurons_for(model, budget)
+        if budget["neurons"] + need > cfg.image_daily_neurons:
+            log.warning("No neurons left today for the sample %s-%s", kind, key)
+            continue
+        try:
+            raw, used = imagenes.draw_measured(
+                estilos.style_prompt(style) + SAMPLE_SCENE,
+                cfg.cf_account_id,
+                secrets.cf_ai_token,
+                model,
+                cfg.image_steps,
+                cfg.cf_api,
+            )
+        except Exception as exc:
+            log.warning("Sample %s-%s failed: %s", kind, key, str(exc)[:200])
+            continue
+        if used:
+            budget["per_model"][model] = round(used, 1)
+        budget["neurons"] = round(budget["neurons"] + (used or need), 1)
+        path = f"{SAMPLES_DIR}/{kind}-{key}.webp"
+        files[path] = imagenes.to_webp(raw)[1]  # thumbnail 240x300 is enough for the admin
+        made[f"{kind}-{key}"] = "/" + path.removeprefix("public/")
+        log.info("Sample %s-%s with %s: %s neurons", kind, key, model, used)
+    per = budget["per_model"]
+    catalog = {
+        "defecto": {"dibujo": cfg.image_style, "modelo": cfg.image_model},
+        "neuronas_al_dia": cfg.image_daily_neurons,
+        "dibujos": [
+            {"clave": k, "nombre": v["nombre"], "muestra": made.get(f"dibujo-{k}", "")}
+            for k, v in estilos.STYLES.items()
+        ],
+        "modelos": [
+            {
+                "id": m,
+                "nombre": v["nombre"],
+                "neuronas": per.get(m) or v["neurons"],
+                "medido": m in per,
+                "al_dia": int(cfg.image_daily_neurons // (per.get(m) or v["neurons"])),
+                "muestra": made.get(f"modelo-{estilos.slug(m)}", ""),
+            }
+            for m, v in estilos.MODELS.items()
+        ],
+    }
+    files[CATALOG_PATH] = (_json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode()
+    gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
+    body = "Muestras de los estilos y modelos de imagen para el admin, y las neuronas medidas de cada modelo."
+    pr = gh.open_pr_files(f"estilos/{imagenes.stamp()[0]}", cfg.github_base, files, "Estilos de imagen: muestras", body)
+    if cfg.auto_merge:
         gh.enable_auto_merge(pr)
-    log.info("Images PR: %s", pr.get("html_url"))
-    return done, quota_out
+    log.info("Samples PR: %s", pr.get("html_url"))
+    return catalog
