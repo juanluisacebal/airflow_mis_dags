@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import pytest
 from conftest import HAS_ESPEAK, HAS_WHISPER
 
-from devocionales import pipeline
+from devocionales import ai, pipeline, sources
 from devocionales.config import Secrets, Settings
+from devocionales.sources import Episode
+
+
+@pytest.fixture(autouse=True)
+def private_tmp(tmp_path, monkeypatch):
+    # The transcript cache lives in the temp dir: keep each test's cache apart.
+    monkeypatch.setattr(pipeline.tempfile, "tempdir", str(tmp_path))
 
 
 def settings(world, **over) -> Settings:
     cfg = Settings(
+        rss_url="",
         inbox_url=f"{world.url}/inbox",
         transcriber_url=world.url,
         llm_base_url=f"{world.url}/llm",
@@ -84,3 +93,29 @@ def test_missing_llm_key_leaves_pr_open(world):
     entry = pipeline.process(ep, cfg, secrets)
     assert entry["status"] == "review"
     assert "devocionales_gemini_api_key" in entry["problems"][0]
+
+
+def test_rate_limited_llm_defers_without_opening_a_pr(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.llm_status = 429
+    with pytest.raises(ai.LLMUnavailable):
+        pipeline.process(ep, cfg, SECRETS)
+    assert world.prs == [] and world.files == {}
+    assert [r["estado"] for r in world.inbox_reports] == ["procesando", "pendiente"]
+
+    # Next run: the transcript is reused and the article is published.
+    world.llm_status = 200
+    n = len(world.transcripts)
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert len(world.transcripts) == n
+    assert entry["status"] == "auto-merge", entry["problems"]
+
+
+def test_discover_puts_inbox_first_and_newest_rss_first(world, monkeypatch):
+    rss = [
+        Episode(key=f"rss:{i}", source="rss", title=f"Ep {i}", date=f"2026-09-0{i}", audio_url="x") for i in (1, 2, 3)
+    ]
+    monkeypatch.setattr(sources, "fetch_rss", lambda url, since="": rss)
+    cfg = settings(world, rss_url="https://feed/rss", max_episodes_per_run=3)
+    assert [e.key for e in pipeline.discover(cfg, SECRETS, {})] == ["inbox:abc123", "rss:3", "rss:2"]

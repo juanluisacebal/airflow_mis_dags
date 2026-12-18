@@ -6,6 +6,7 @@ The DAG (devocionales_pipeline.py) only wires these functions to Airflow Variabl
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import tempfile
 from datetime import UTC, datetime
@@ -25,14 +26,16 @@ def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
     found: list[Episode] = []
     if cfg.rss_url:
         try:
-            found += sources.fetch_rss(cfg.rss_url, cfg.rss_since)
+            # Newest first, so a back catalogue fills the web from the latest devotional backwards.
+            found += sources.fetch_rss(cfg.rss_url, cfg.rss_since)[::-1]
         except Exception:
             log.exception("Could not read the RSS feed; continuing with the inbox")
     else:
         log.info("No RSS feed configured (devocionales_config.rss_url is empty): only the inbox is checked")
     if cfg.inbox_url and secrets.inbox_token:
         try:
-            found += sources.Inbox(cfg.inbox_url, secrets.inbox_token).pending()
+            # Uploads from the admin go before the RSS back catalogue.
+            found = sources.Inbox(cfg.inbox_url, secrets.inbox_token).pending() + found
         except Exception:
             log.exception("Could not read the inbox")
     elif cfg.inbox_url:
@@ -50,19 +53,36 @@ def article_path(cfg: Settings, ep: Episode) -> tuple[str, str]:
     return f"{cfg.content_dir}/{ep.date}-{slug}.md", f"devocional/{ep.date}-{tag}"
 
 
+def cached_transcription(ep: Episode, cfg: Settings, inbox, workdir: Path | None) -> dict:
+    """Transcribe the episode, reusing an earlier transcript (e.g. when the LLM failed in a previous run)."""
+    cache_dir = Path(workdir or tempfile.gettempdir()) / "devocionales-transcripts"
+    cache = cache_dir / f"{hashlib.sha1(ep.key.encode()).hexdigest()}.json"
+    if cache.exists():
+        log.info("Reusing the transcript from a previous run")
+        return json.loads(cache.read_text())
+    with tempfile.TemporaryDirectory(dir=workdir) as tmp:
+        audio = sources.download(
+            ep.audio_url, Path(tmp) / "audio", cfg.max_audio_mb << 20, session=inbox.http if inbox else None
+        )
+        transcription = ai.transcribe(audio, cfg.transcriber_url, cfg.language)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(transcription, ensure_ascii=False))
+    return transcription
+
+
 def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None = None) -> dict:
-    """Download, transcribe, summarize and open the PR for one episode. Returns its registry entry."""
+    """Download, transcribe, summarize and open the PR for one episode. Returns its registry entry.
+
+    Raises ai.LLMUnavailable (before opening any PR) when the LLM is rate limited or down, so the
+    episode is retried in a later run instead of being published without its key points.
+    """
     if not secrets.github_token:
         raise RuntimeError("Variable devocionales_github_token is not set: cannot open the PR")
     inbox = sources.Inbox(cfg.inbox_url, secrets.inbox_token) if ep.source == "inbox" else None
     if inbox:
         inbox.report(ep.inbox_id, "procesando")
 
-    with tempfile.TemporaryDirectory(dir=workdir) as tmp:
-        audio = sources.download(
-            ep.audio_url, Path(tmp) / "audio", cfg.max_audio_mb << 20, session=inbox.http if inbox else None
-        )
-        transcription = ai.transcribe(audio, cfg.transcriber_url, cfg.language)
+    transcription = cached_transcription(ep, cfg, inbox, workdir)
     text = transcription.get("text", "")
     log.info("Transcript: %d words, %.0f s of audio", len(text.split()), transcription.get("duration") or 0)
 
@@ -75,6 +95,10 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
                     text, ep.title, cfg.llm_base_url, cfg.llm_model, secrets.llm_api_key, cfg.min_points, cfg.max_points
                 )
                 problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
+            except ai.LLMUnavailable:
+                if inbox:
+                    inbox.report(ep.inbox_id, "pendiente", nota="Resumen pospuesto: el LLM no responde ahora")
+                raise
             except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                 problems.append(f"no se pudo generar el resumen ({type(exc).__name__})")
                 log.warning("Summary failed: %s", exc)
