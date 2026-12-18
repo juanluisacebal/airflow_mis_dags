@@ -108,7 +108,8 @@ CORRECTION_PROMPT = (
     "«Finees»), respeta esa forma. Cuando cite un pasaje de la Biblia, las palabras mal oídas se corrigen "
     "con la redacción de la NVI (por ejemplo, en Isaías 6:1 «excelso y sublime»: «Excerso» → «excelso», "
     "«grime» → «sublime»). Solo puedes cambiar una palabra por otra palabra real: si dudas, deja la "
-    "original. Nunca pongas «[no claro]», corchetes ni marcas, y no quites palabras. "
+    "original. Nunca pongas «[no claro]», corchetes ni marcas, y no quites palabras (solo puedes juntar "
+    "dos en una cuando Whisper partió una palabra: «su grime» → «sublime»). "
     "No reformules, no resumas, no cambies el orden, no añadas ni quites frases y no corrijas el estilo "
     "oral. Si no hay nada que corregir, devuelve el texto igual.\n"
     'Responde solo con JSON de la forma {{"texto": "...", "cambios": ["antes -> después", ...]}}.\n\n'
@@ -123,8 +124,14 @@ def correction_ok(original: str, corrected: str, min_similarity: float = 0.9, ma
         return False, "corrección vacía"
     if corrected.count("[") > original.count("["):
         return False, "añade marcas entre corchetes"
-    if len(b) < len(a):
-        return False, f"quita {len(a) - len(b)} palabras"
+    # Words may only disappear when Whisper split one word in two («su grime» → «sublime»): a replace of
+    # several words by fewer, never a plain deletion, and only a few in the whole transcript.
+    ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    if any(tag == "delete" for tag, *_ in ops):
+        return False, "quita palabras"
+    merged = sum((i2 - i1) - (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag == "replace" and i2 - i1 > j2 - j1)
+    if merged > 3:
+        return False, f"junta {merged} palabras"
     change = abs(len(b) - len(a)) / max(len(a), 1)
     if change > max_length_change:
         return False, f"la longitud cambia un {change:.0%}"
