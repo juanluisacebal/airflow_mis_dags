@@ -1,0 +1,6 @@
+# Tests of the airflow3 DAGs (CI installs apache-airflow separately, with its constraints).
+pytest==8.4.2
+ruff==0.17.8
+requests>=2.31
+# Real transcription in the pipeline test (Whisper tiny), like the transcriber service of airflow-server.
+faster-whisper==1.2.1

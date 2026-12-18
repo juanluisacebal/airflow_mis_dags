@@ -1,0 +1,2 @@
+# Helper package of devocionales_pipeline.py: imported by the DAG, not parsed as DAG files
+devocionales/

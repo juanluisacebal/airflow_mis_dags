@@ -1,0 +1,27 @@
+"""The airflow3 DAG folder imports cleanly in Airflow (skipped where Airflow is not installed)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("airflow.sdk")
+
+DAGS = Path(__file__).resolve().parents[1] / "airflow3" / "dags"
+
+
+def test_dagbag_has_no_import_errors():
+    try:
+        from airflow.dag_processing.dagbag import DagBag
+    except ImportError:  # Airflow < 3.1
+        from airflow.models.dagbag import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    assert bag.import_errors == {}
+    dag = bag.get_dag("devocionales_pipeline")
+    assert dag is not None
+    assert {t.task_id for t in dag.tasks} == {"discover", "process"}
+    assert dag.timetable.summary == "0 7,19 * * *"
+    assert str(dag.timetable._timezone.name) == "Europe/Madrid"
+    assert dag.max_active_runs == 1

@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import pytest
+
+from devocionales import ai, publish, sources
+from devocionales.config import Settings
+from devocionales.sources import Episode
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+  <title>Devocionales de ayuno y oración</title>
+  <item>
+    <title>Confiar en medio de la prueba</title>
+    <guid isPermaLink="false">ep-2</guid>
+    <pubDate>Thu, 18 Dec 2026 06:30:00 GMT</pubDate>
+    <link>https://creators.spotify.com/pod/show/x/episodes/ep-2</link>
+    <description>Escúchalo en https://open.spotify.com/episode/4abcDEF123 hoy</description>
+    <enclosure url="https://example.org/ep2.mp3" type="audio/mpeg" length="1"/>
+  </item>
+  <item>
+    <title>Primer devocional</title>
+    <guid>ep-1</guid>
+    <pubDate>Mon, 30 Nov 2026 23:30:00 GMT</pubDate>
+    <enclosure url="https://example.org/ep1.mp3" type="audio/mpeg" length="1"/>
+  </item>
+  <item><title>Sin audio</title><guid>ep-0</guid></item>
+</channel></rss>"""
+
+
+def test_parse_rss():
+    eps = sources.parse_rss(RSS)
+    assert [e.key for e in eps] == ["rss:ep-1", "rss:ep-2"]  # oldest first, item without audio skipped
+    assert eps[0].date == "2026-12-01"  # 23:30 GMT is already the 1st in Madrid
+    assert eps[1].spotify_url == "https://open.spotify.com/episode/4abcDEF123"
+    assert eps[1].audio_url == "https://example.org/ep2.mp3"
+
+
+def test_parse_rss_since():
+    assert [e.key for e in sources.parse_rss(RSS, since="2026-12-10")] == ["rss:ep-2"]
+
+
+def test_settings_roundtrip_keeps_unknown_keys():
+    cfg = Settings.from_dict({"rss_url": "https://x/rss", "custom": 1})
+    assert cfg.rss_url == "https://x/rss" and cfg.extra == {"custom": 1}
+    assert Settings.from_dict(cfg.to_dict()) == cfg
+
+
+@pytest.mark.parametrize(
+    "title,slug",
+    [("La paz de Dios", "la-paz-de-dios"), ("¿Ayuno? ¡Sí, y oración!", "ayuno-si-y-oracion"), ("!!!", "devocional")],
+)
+def test_slugify(title, slug):
+    assert publish.slugify(title) == slug
+
+
+def test_md_text_neutralizes_markup():
+    assert publish.md_text("<script>x</script>") == "&lt;script&gt;x&lt;/script&gt;"
+    assert publish.md_text("1. uno *dos* [tres]") == "1\\. uno \\*dos\\* \\[tres\\]"
+    assert publish.md_text("# título") == "\\# título"
+    assert publish.md_text("- guion") == "\\- guion"
+
+
+def test_render_markdown_front_matter_and_details():
+    ep = Episode("inbox:1", "inbox", 'Dijo "paz"', "2026-12-18", "u", "https://open.spotify.com/episode/x")
+    md = publish.render_markdown(ep, ["Uno", "Dos"], {"text": "Hola. Adiós.", "segments": []})
+    assert md.splitlines()[:6] == [
+        "---",
+        'title: "Dijo \\"paz\\""',
+        "date: 2026-12-18",
+        'spotify: "https://open.spotify.com/episode/x"',
+        "source: inbox",
+        'description: "Uno"',
+    ]
+    assert "- Uno\n- Dos" in md
+    assert "[Escúchalo en Spotify](https://open.spotify.com/episode/x)" in md
+    assert "<details>" in md and "Hola. Adiós." in md and md.rstrip().endswith("</details>")
+
+
+def test_paragraphs_group_segments():
+    segs = [{"text": "Frase uno."}, {"text": "Frase dos."}, {"text": "Tres"}]
+    assert publish.paragraphs(segs, "", max_chars=10) == ["Frase uno.", "Frase dos.", "Tres"]
+    assert publish.paragraphs([], " texto ") == ["texto"]
+
+
+def test_point_support_and_check_summary():
+    transcript = "Dios nos perdona y nos llama a perdonar a los demás con humildad y oración"
+    tw = set(ai._words(transcript))
+    assert ai.point_support("Dios llama a perdonar con humildad", tw) == 1.0
+    assert ai.point_support("Perdón y oración diaria", tw) >= 0.5  # stems: perdo, oraci
+    assert ai.point_support("Los astronautas exploran Marte", tw) == 0.0
+    assert ai.point_support(f"{ai.UNCLEAR}", tw) == 1.0
+    ok = ["Dios perdona", "llama a perdonar", "con humildad", "y oración", "a los demás"]
+    assert ai.check_summary(ok, transcript, 5, 8, 0.6) == []
+    problems = ai.check_summary(ok[:3] + ["Marte y Júpiter"], transcript, 5, 8, 0.6)
+    assert problems[0].startswith("4 puntos") and "punto 4" in problems[1]
+
+
+def test_check_transcript():
+    assert ai.check_transcript("una dos tres", 3) == []
+    assert "muy corta" in ai.check_transcript("", 3)[0]
+
+
+def test_parse_points_accepts_fenced_json():
+    assert ai._parse_points('```json\n{"puntos": ["- Uno", "Dos "]}\n```') == ["Uno", "Dos"]
+    assert ai._parse_points('["a", "b"]') == ["a", "b"]
+    with pytest.raises(ValueError):
+        ai._parse_points('{"otra": 1}')

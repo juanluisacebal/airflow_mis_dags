@@ -7,3 +7,20 @@ __pycache__
 credentials.json
 token.json
 *.con
+# Audio, transcripts and models: never in git (the church's audio stays private)
+*.mp3
+*.m4a
+*.wav
+*.ogg
+*.opus
+*.flac
+*.webm
+transcripts/
+.models/
+.pytest_cache/
+.ruff_cache/
+.venv/
+# Credentials
+*.pem
+*.key
+credentials*.json
