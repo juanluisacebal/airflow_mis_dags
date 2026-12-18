@@ -215,6 +215,7 @@ def test_web_control(world):
         "ocultos": {"a"},
         "eliminados": {"b": "2026-12-18T20:00:00+00:00"},
         "regenerar": {},
+        "imagen_estilo": {},
         "sin_imagen": None,
     }
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
