@@ -232,6 +232,9 @@ def test_correction_never_adds_placeholders_nor_removes_words():
     assert ai.correction_ok(original, original.replace("Excerso", "excelso").replace("grime", "sublime"))[0]
     assert not ai.correction_ok(original, original.replace("grime", "[no claro]"))[0]
     assert not ai.correction_ok(original, original.replace(" y grime", ""))[0]
+    # Episode 105 for real: Whisper heard «excelso y sublime» as «Excerso y su grime».
+    heard = original.replace("y grime", "y su grime")
+    assert ai.correction_ok(heard, heard.replace("Excerso y su grime", "excelso y sublime"))[0]
 
 
 def test_points_with_placeholders_are_dropped():
