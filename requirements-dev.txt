@@ -1,5 +1,5 @@
 # Tests of the airflow3 DAGs (CI installs apache-airflow separately, with its constraints).
-pytest==8.4.2
+pytest==9.0.3
 ruff==0.17.8
 requests>=2.31
 pillow>=11  # images of the devotionals (WebP); the Airflow image ships it too
