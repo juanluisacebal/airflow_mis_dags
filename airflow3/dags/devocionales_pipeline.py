@@ -93,13 +93,14 @@ def devocionales_pipeline():
             aid = v.get("id") or pipeline.article_id(cfg, k, v.get("title", ""), v.get("date", ""))
             if aid in control["ocultos"]:
                 return False
+            # Only a devotional deleted in the admin is processed again: published ones are never
+            # regenerated on their own, whatever changes in the code.
             deleted = control["eliminados"].get(aid, "")
             if deleted and deleted > v.get("at", ""):
                 log.info("%s was deleted in the admin: processing it again from the audio", aid)
                 pipeline.forget_transcript(k)
                 return True
-            # Published RSS articles made with older metadata are regenerated.
-            return v.get("metadata_version", 1) < cfg.metadata_version
+            return False
 
         done = {
             k: v

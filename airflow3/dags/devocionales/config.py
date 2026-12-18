@@ -61,9 +61,9 @@ class Settings:
     # Removed from RSS titles («107- X. Un principio aplicable para hoy por el pastor Emilio Parra.» -> «X»);
     # the episode number goes to its own field.
     title_suffix_pattern: str = r"[.\s]*[\"“”]?Un principio aplicable para hoy.*$"
-    # Bump to regenerate the article of already published RSS episodes (title, points, books, topics).
-    # Edits made by hand in the admin of the web are kept: they live in the web database, not in the Markdown.
-    metadata_version: int = 4
+    # Recorded in each registry entry. Published devotionals are NOT regenerated when it changes: only
+    # deleting one in the web admin makes the DAG process it again.
+    metadata_version: int = 3
     extra: dict = field(default_factory=dict)
 
     @classmethod
