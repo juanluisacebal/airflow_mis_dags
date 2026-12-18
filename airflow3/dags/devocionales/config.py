@@ -18,7 +18,10 @@ SECRET_VARIABLES = {
     "llm_api_key": "devocionales_gemini_api_key",
     "github_token": "devocionales_github_token",
     "inbox_token": "devocionales_inbox_token",
+    # Cloudflare API token with only «Workers AI: Read» (images of the devotionals).
+    "cf_ai_token": "devocionales_cf_ai_token",
 }
+IMAGES_STATE_VARIABLE = "devocionales_imagenes_state"
 
 
 @dataclass
@@ -69,6 +72,14 @@ class Settings:
     # Recorded in each registry entry. Published devotionals are NOT regenerated when it changes: only
     # deleting one in the web admin makes the DAG process it again.
     metadata_version: int = 3
+    # Illustrations (DAG devocionales_imagenes, once a day): Cloudflare Workers AI, free daily allowance.
+    # The account id is not secret (it is in every dashboard URL); the token is a masked Variable.
+    images_enabled: bool = True
+    images_per_day: int = 3
+    cf_account_id: str = "c42d2799af380a0124477ac3cb8904f3"
+    image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    image_steps: int = 4
+    cf_api: str = "https://api.cloudflare.com/client/v4"
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -99,6 +110,7 @@ class Secrets:
     llm_api_key: str = ""
     github_token: str = ""
     inbox_token: str = ""
+    cf_ai_token: str = ""
 
     def missing(self) -> list[str]:
         return [SECRET_VARIABLES[k] for k in SECRET_VARIABLES if not getattr(self, k)]

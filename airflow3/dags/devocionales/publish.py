@@ -161,6 +161,37 @@ class GitHub:
             "POST", f"{repo}/pulls", json={"title": f"Devocional: {title}", "head": branch, "base": base, "body": body}
         ).json()
 
+    def read_file(self, path: str, ref: str) -> str:
+        r = self._req("GET", f"/repos/{self.repo}/contents/{path}", params={"ref": ref})
+        return base64.b64decode(r.json()["content"]).decode()
+
+    def open_pr_files(self, branch: str, base: str, files: dict[str, bytes], title: str, body: str) -> dict:
+        """One commit with several files (text or binary) on a new branch from base, and its PR."""
+        repo = f"/repos/{self.repo}"
+        base_sha = self._req("GET", f"{repo}/git/ref/heads/{base}").json()["object"]["sha"]
+        base_tree = self._req("GET", f"{repo}/git/commits/{base_sha}").json()["tree"]["sha"]
+        tree = []
+        for path, data in files.items():
+            blob = self._req(
+                "POST", f"{repo}/git/blobs", json={"content": base64.b64encode(data).decode(), "encoding": "base64"}
+            ).json()
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        tree_sha = self._req("POST", f"{repo}/git/trees", json={"base_tree": base_tree, "tree": tree}).json()["sha"]
+        commit = self._req(
+            "POST", f"{repo}/git/commits", json={"message": title, "tree": tree_sha, "parents": [base_sha]}
+        ).json()["sha"]
+        r = self._req("POST", f"{repo}/git/refs", ok=(201, 422), json={"ref": f"refs/heads/{branch}", "sha": commit})
+        if r.status_code == 422:  # rerun: move the branch to the new commit
+            self._req("PATCH", f"{repo}/git/refs/heads/{branch}", json={"sha": commit, "force": True})
+        owner = self.repo.split("/")[0]
+        prs = self._req("GET", f"{repo}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}).json()
+        if prs:
+            self._req("PATCH", f"{repo}/pulls/{prs[0]['number']}", json={"body": body})
+            return prs[0]
+        return self._req(
+            "POST", f"{repo}/pulls", json={"title": title, "head": branch, "base": base, "body": body}
+        ).json()
+
     def enable_auto_merge(self, pr: dict) -> str:
         """Squash-merge once the required checks pass. Returns "auto-merge" or "merged"."""
         q = """mutation($id: ID!) {

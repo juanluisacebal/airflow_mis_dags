@@ -182,3 +182,13 @@ def test_exhausted_until_midnight_pacific(tmp_path, monkeypatch):
     assert pipeline.exhausted_models(now) == {"flash"}
     assert pipeline.exhausted_models(datetime(2026, 12, 19, 7, 59, tzinfo=UTC)) == {"flash"}
     assert pipeline.exhausted_models(datetime(2026, 12, 19, 8, 1, tzinfo=UTC)) == set()
+
+
+def test_with_image_replaces_previous_fields():
+    from devocionales import imagenes
+
+    md = '---\ntitle: "X"\nimage: "/devocionales/img/old.webp"\n---\n\nbody\n'
+    out = imagenes.with_image(
+        md, {"image": "/i.webp", "image_thumb": "/t.webp", "image_alt": "Un «altar»", "image_at": "t"}
+    )
+    assert out.count("image:") == 1 and 'image_alt: "Un «altar»"' in out and out.endswith("\n---\n\nbody\n")
