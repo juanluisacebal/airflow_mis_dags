@@ -69,13 +69,15 @@ def scene(title: str, points: list[str], base_url: str, model: str, api_key: str
 def draw(prompt: str, account_id: str, token: str, model: str, steps: int = 4, api: str = "") -> bytes:
     """Image bytes (JPEG/PNG) from Cloudflare Workers AI."""
     api = (api or "https://api.cloudflare.com/client/v4").rstrip("/")
+    url = f"{api}/accounts/{account_id}/ai/run/{model}"
+    auth = {"Authorization": f"Bearer {token}"}
     try:
-        r = requests.post(
-            f"{api}/accounts/{account_id}/ai/run/{model}",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"prompt": prompt[:2000], "steps": steps},
-            timeout=(15, 180),
-        )
+        if "flux-2" in model:
+            # FLUX.2 models take multipart form fields and draw the 4:5 size natively (multiples of 16).
+            form = {"prompt": (None, prompt[:2000]), "width": (None, "864"), "height": (None, "1080")}
+            r = requests.post(url, headers=auth, files=form, timeout=(15, 180))
+        else:  # FLUX.1 schnell: JSON, always square (cropped to 4:5 afterwards)
+            r = requests.post(url, headers=auth, json={"prompt": prompt[:2000], "steps": steps}, timeout=(15, 180))
     except (requests.ConnectionError, requests.Timeout) as exc:
         raise ImageUnavailable(f"Workers AI unreachable: {type(exc).__name__}") from exc
     if r.status_code == 429 or r.status_code >= 500 or "neuron" in r.text.lower() and r.status_code >= 400:

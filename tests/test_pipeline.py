@@ -261,3 +261,12 @@ def test_illustrate_stops_when_workers_ai_is_out(world):
     assert pipeline.illustrate(cfg, SECRETS, 3) == ([], True)
     assert world.prs == []
     assert pipeline.illustrate(cfg, SECRETS, 0) == ([], False)
+
+
+def test_sample_images_publishes_nothing(world):
+    cfg = settings(world, cf_api=f"{world.url}/cf")
+    world.control = {"ocultos": [], "eliminados": {}}
+    fallback = {"id": "muestra", "titulo": "Ver al Dios santo", "puntos": ["Isaías vio al Señor"]}
+    out = pipeline.sample_images(cfg, SECRETS, ["m1", "m2"], fallback)
+    assert out["id"] == "muestra" and set(out["images"]) == {"m1", "m2"}
+    assert world.prs == [] and len(world.cf_prompts) == 2

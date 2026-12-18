@@ -286,6 +286,33 @@ def report_failure(ep: Episode, cfg: Settings, secrets: Secrets, error: str) -> 
         log.exception("Could not report the failure to the inbox")
 
 
+def sample_images(cfg: Settings, secrets: Secrets, models: list[str], fallback: dict | None = None) -> dict:
+    """Draw the newest devotional without image once per model, without publishing anything (to compare
+    models). Returns {"id", "alt", "scene", "images": {model: base64 WebP 1080x1350 or error}}."""
+    import base64
+
+    from devocionales import imagenes
+
+    control = web_control(cfg, secrets)
+    queue = (control or {}).get("sin_imagen") or ([fallback] if fallback else [])
+    if not queue:
+        return {}
+    d = queue[0]
+    sc = LLM(cfg, secrets)(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [])
+    out = {"id": d["id"], "alt": sc["alt"], "scene": sc["scene"], "images": {}}
+    for model in models:
+        try:
+            raw = imagenes.draw(
+                imagenes.STYLE + sc["scene"], cfg.cf_account_id, secrets.cf_ai_token, model, cfg.image_steps, cfg.cf_api
+            )
+            out["images"][model] = base64.b64encode(imagenes.to_webp(raw)[0]).decode()
+            log.info("Sample with %s: %d KB", model, len(raw) // 1024)
+        except Exception as exc:
+            out["images"][model] = f"error: {str(exc)[:300]}"
+            log.warning("Sample with %s failed: %s", model, exc)
+    return out
+
+
 def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict], bool]:
     """Draw up to `limit` images for published devotionals without one (newest first) and publish them in
     one PR, touching only the image fields of each article. Returns ([{id, image, alt}], quota_out): it stops

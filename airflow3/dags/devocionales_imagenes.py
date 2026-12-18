@@ -35,11 +35,20 @@ log = logging.getLogger(__name__)
     tags=["pazyesperanza", "devocionales"],
     default_args={"owner": "juanluisacebal", "retries": 0},
     doc_md=__doc__,
+    params={"sample_models": [], "sample_title": "", "sample_points": []},
 )
 def devocionales_imagenes():
     @task(execution_timeout=timedelta(minutes=30))
-    def illustrate() -> list[dict]:
+    def illustrate(params=None) -> list[dict] | dict:
         cfg, secrets = load_settings(), load_secrets()
+        if models := (params or {}).get("sample_models"):
+            # Manual run to compare image models: nothing is published and the daily count is not touched.
+            fallback = {
+                "id": "muestra",
+                "titulo": params.get("sample_title", ""),
+                "puntos": params.get("sample_points", []),
+            }
+            return pipeline.sample_images(cfg, secrets, list(models), fallback)
         if not cfg.images_enabled:
             log.info("images_enabled is false in devocionales_config: nothing to do")
             return []
