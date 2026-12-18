@@ -128,3 +128,20 @@ def test_overloaded_model_falls_back(world):
     entry = pipeline.process(ep, cfg, SECRETS)
     assert world.llm_models == ["main", "backup-1", "backup-2"]
     assert entry["status"] == "auto-merge", entry["problems"]
+
+
+def test_repo_without_auto_merge_merges_directly(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.automerge_error = "Auto merge is not allowed for this repository"
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert entry["status"] == "merged"
+    assert ("PUT", "/gh/repos/juanluisacebal/es.pazyesperanzaalbacete/pulls/7/merge") in world.calls
+
+
+def test_retired_model_falls_back(world):
+    cfg = settings(world, llm_model="retired", llm_fallback_models=["ok"])
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.llm_status, world.llm_ok_models = 404, {"ok"}
+    assert pipeline.process(ep, cfg, SECRETS)["status"] == "auto-merge"
+    assert world.llm_models == ["retired", "ok"]

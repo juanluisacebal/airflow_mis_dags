@@ -34,7 +34,7 @@ class Settings:
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = "gemini-flash-latest"
     # Tried in order when llm_model is overloaded or rate limited (503/429).
-    llm_fallback_models: list = field(default_factory=lambda: ["gemini-2.5-flash", "gemini-flash-lite-latest"])
+    llm_fallback_models: list = field(default_factory=lambda: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite"])
     github_api: str = "https://api.github.com"
     github_repo: str = "juanluisacebal/es.pazyesperanzaalbacete"
     github_base: str = "main"
@@ -55,7 +55,7 @@ class Settings:
     title_suffix_pattern: str = r"[.\s]*[\"“”]?Un principio aplicable para hoy.*$"
     # Bump to regenerate the article of already published RSS episodes (title, points, books, topics).
     # Edits made by hand in the admin of the web are kept: they live in the web database, not in the Markdown.
-    metadata_version: int = 2
+    metadata_version: int = 3
     extra: dict = field(default_factory=dict)
 
     @classmethod
