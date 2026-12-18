@@ -22,7 +22,7 @@ SYSTEM_PROMPT = (
     "Escribes en español de España, con frases claras y breves. "
     "Usa solo lo que se dice en la transcripción: no añadas versículos, datos, nombres ni ideas que no "
     "aparezcan en ella. Si una parte no se entiende bien (la transcripción automática puede tener errores), "
-    f"no la adivines: escríbela marcada con {UNCLEAR}."
+    "no la adivines ni la menciones. Nunca escribas marcas como «[no claro]», corchetes ni huecos."
 )
 
 
@@ -105,7 +105,10 @@ CORRECTION_PROMPT = (
     "claramente se oyeron mal (por ejemplo «Osías» en vez de «Uzías» si el contexto es Isaías 6). "
     "Los nombres bíblicos van como en la Nueva Versión Internacional (NVI), que es la que suele usar el "
     "predicador (por ejemplo «Finés»); si el texto sigue claramente la Reina-Valera 1960 (por ejemplo "
-    "«Finees»), respeta esa forma. "
+    "«Finees»), respeta esa forma. Cuando cite un pasaje de la Biblia, las palabras mal oídas se corrigen "
+    "con la redacción de la NVI (por ejemplo, en Isaías 6:1 «excelso y sublime»: «Excerso» → «excelso», "
+    "«grime» → «sublime»). Solo puedes cambiar una palabra por otra palabra real: si dudas, deja la "
+    "original. Nunca pongas «[no claro]», corchetes ni marcas, y no quites palabras. "
     "No reformules, no resumas, no cambies el orden, no añadas ni quites frases y no corrijas el estilo "
     "oral. Si no hay nada que corregir, devuelve el texto igual.\n"
     'Responde solo con JSON de la forma {{"texto": "...", "cambios": ["antes -> después", ...]}}.\n\n'
@@ -118,6 +121,10 @@ def correction_ok(original: str, corrected: str, min_similarity: float = 0.9, ma
     a, b = original.split(), corrected.split()
     if not b:
         return False, "corrección vacía"
+    if corrected.count("[") > original.count("["):
+        return False, "añade marcas entre corchetes"
+    if len(b) < len(a):
+        return False, f"quita {len(a) - len(b)} palabras"
     change = abs(len(b) - len(a)) / max(len(a), 1)
     if change > max_length_change:
         return False, f"la longitud cambia un {change:.0%}"
@@ -154,7 +161,9 @@ def _metadata(data, transcript: str) -> dict:
     """Points, books and topics of an LLM answer, validated against the fixed lists and the transcript."""
     if not isinstance(data, dict) or not isinstance(data.get("puntos"), list):
         raise ValueError("LLM answer has no 'puntos' list")
+    # A placeholder like «[no claro]» never reaches the web: such a point is dropped.
     points = [re.sub(r"\s+", " ", str(p)).strip(" -•\t") for p in data["puntos"] if str(p).strip()]
+    points = [p for p in points if "[" not in p and "]" not in p]
     books = biblia.books_in(data.get("libros") or [], transcript)
     # Books quoted with a chapter («Josué 22», «Isaías capítulo 6») count even if the LLM missed them.
     books += [b for b in biblia.books_cited(transcript) if b not in books]

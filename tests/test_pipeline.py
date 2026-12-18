@@ -211,7 +211,12 @@ def test_web_control(world):
     cfg = settings(world)
     world.control = {"ocultos": ["a"], "eliminados": {"b": "2026-12-18T20:00:00+00:00"}}
     c = pipeline.web_control(cfg, SECRETS)
-    assert c == {"ocultos": {"a"}, "eliminados": {"b": "2026-12-18T20:00:00+00:00"}, "regenerar": {}, "sin_imagen": []}
+    assert c == {
+        "ocultos": {"a"},
+        "eliminados": {"b": "2026-12-18T20:00:00+00:00"},
+        "regenerar": {},
+        "sin_imagen": None,
+    }
     assert pipeline.web_control(settings(world, control_url=f"{world.url}/nope"), SECRETS) is None
 
 
@@ -302,3 +307,18 @@ def test_correction_has_its_own_model_chain(world):
     [ep] = pipeline.discover(cfg, SECRETS, {})
     pipeline.process(ep, cfg, SECRETS)
     assert world.llm_models[:3] == ["lite-fix", "flash", "flash"]
+
+
+def test_existing_branch_is_reset_to_main(world):
+    cfg = settings(world)
+    world.branch_exists = True
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.process(ep, cfg, SECRETS)
+    assert any(m == "PATCH" and "/git/refs/heads/devocional/" in p for m, p in world.calls)
+
+
+def test_illustrate_fails_when_the_web_sends_no_image_queue(world):
+    cfg = settings(world)
+    world.control = {"ocultos": [], "eliminados": {}}
+    with pytest.raises(RuntimeError, match="sin_imagen"):
+        pipeline.illustrate(cfg, SECRETS, 1)
