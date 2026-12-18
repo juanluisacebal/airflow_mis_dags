@@ -43,9 +43,30 @@ class Settings:
     # Free tier of the account (AI Studio, 18/12/2026): Flash 20 requests/day, the Flash Lite models 500/day
     # each. With 3 calls per episode and 3 episodes per hourly run (216 calls/day) the Lite models carry the
     # day once Flash runs out. A model that does not exist for the account (404) is skipped.
+    # Summary and review: the 20/day Flash models first, then the 500/day Flash Lite ones, Gemma last
+    # (14.4K/day but 16K tokens/minute, so calls to it are paced with llm_pause_gemma_s).
     llm_fallback_models: list = field(
-        default_factory=lambda: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        default_factory=lambda: [
+            "gemini-3.6-flash",
+            "gemini-3-flash-preview",
+            "gemini-4-hydrogen",
+            "gemini-helium",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemma-4-31b-it",
+        ]
     )
+    # Transcript correction (long input and output, mechanical task): Flash Lite, then Gemma.
+    llm_correct_models: list = field(
+        default_factory=lambda: [
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemma-4-31b-it",
+        ]
+    )
+    llm_pause_gemma_s: float = 20
     github_api: str = "https://api.github.com"
     github_repo: str = "juanluisacebal/es.pazyesperanzaalbacete"
     github_base: str = "main"
@@ -55,7 +76,12 @@ class Settings:
     min_transcript_words: int = 150
     min_points: int = 5
     max_points: int = 8
-    min_point_support: float = 0.6
+    min_point_support: float = 0.6  # old name, kept for Variables that still have it; see points_overlap_min
+    # Share of a key point's words (stemmed) that must come from the transcript. Points below it get one
+    # rewrite with the preacher's words; those still below are dropped. Held for review only if fewer than
+    # min_points_kept remain.
+    points_overlap_min: float = 0.7
+    min_points_kept: int = 3
     max_episodes_per_run: int = 3
     # Gemini calls per episode: transcript correction, summary and self-review. Pause between them
     # (free tier: few requests per minute).

@@ -64,9 +64,9 @@ class LLM:
     Once a model fails, the next calls of the same episode go straight to the one that answered.
     """
 
-    def __init__(self, cfg: Settings, secrets: Secrets):
+    def __init__(self, cfg: Settings, secrets: Secrets, models: list[str] | None = None):
         self.cfg, self.key = cfg, secrets.llm_api_key
-        chain = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+        chain = list(dict.fromkeys(m for m in (models or [cfg.llm_model, *cfg.llm_fallback_models]) if m))
         out = exhausted_models()
         # Models out of daily quota are skipped until it resets, so hourly runs do not hit them again.
         self.models = [m for m in chain if m not in out] or chain[-1:]
@@ -81,6 +81,8 @@ class LLM:
         self.calls += 1
         while True:
             model = self.models[self.i]
+            if "gemma" in model and self.calls > 1 and self.cfg.llm_pause_gemma_s > self.cfg.llm_pause_s:
+                time.sleep(self.cfg.llm_pause_gemma_s - self.cfg.llm_pause_s)  # 16K tokens/minute
             try:
                 out = fn(*args, base_url=self.cfg.llm_base_url, model=model, api_key=self.key, **kw)
                 if self.i:
@@ -212,11 +214,12 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     if not problems:
         if secrets.llm_api_key:
             llm = LLM(cfg, secrets)
+            fix_llm = LLM(cfg, secrets, cfg.llm_correct_models) if cfg.llm_correct_models else llm
             try:
                 # 1. Fix misheard words only (guarded in ai.correction_ok); 2. summary; 3. self-review.
                 if cfg.correct_transcript:
                     try:
-                        text, changes = llm(ai.correct_transcript, text, ep.title)
+                        text, changes = fix_llm(ai.correct_transcript, text, ep.title)
                     except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                         log.warning("Transcript correction failed, keeping the Whisper text: %s", exc)
                 meta = llm(ai.summarize_full, text, ep.title, n_min=cfg.min_points, n_max=cfg.max_points)
@@ -228,7 +231,22 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
                     except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                         log.warning("Summary review failed, keeping the summary: %s", exc)
                 points = meta["points"]
-                problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
+                if weak := ai.weak_points(points, text, cfg.points_overlap_min):
+                    rewritten = list(points)
+                    try:  # one rewrite of the weak points with the preacher's own words
+                        fixed = llm(ai.fix_points, [points[i] for i in weak], text)
+                        for i, p in zip(weak, fixed, strict=True):
+                            rewritten[i] = p  # "" = the LLM says it is not in the transcript
+                    except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
+                        log.warning("Rewrite of weak points failed: %s", exc)
+                    kept = [p for p in rewritten if p and not ai.weak_points([p], text, cfg.points_overlap_min)]
+                    log.info("Weak points: %d, kept %d of %d points", len(weak), len(kept), len(points))
+                    # Too few good points left: keep the originals and leave the PR for review.
+                    if len(kept) >= cfg.min_points_kept:
+                        points = kept
+                problems += ai.check_summary(
+                    points, text, min(cfg.min_points, cfg.min_points_kept), cfg.max_points, cfg.points_overlap_min
+                )
             except ai.LLMUnavailable:
                 if inbox:
                     inbox.report(ep.inbox_id, "pendiente", nota="Resumen pospuesto: el LLM no responde ahora")
@@ -255,6 +273,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
             suffix=cfg.title_suffix_pattern,
             text=text,
             generated=now,
+            summary=meta.get("summary", ""),
         ),
         publish.display_title(ep.title, cfg.title_suffix_pattern),
         publish.pr_body(ep, transcription, problems, changes=changes, review=review),

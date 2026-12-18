@@ -171,6 +171,10 @@ def world(tmp_path):
                         "scene": "A family sharing bread at a table",
                         "alt": "Una familia comparte pan en la mesa",
                     }
+                elif "no usan las palabras del predicador" in prompt:
+                    w.llm_prompts.append("fix")
+                    n = prompt.split("Puntos:\n", 1)[1].split("\n\nTranscripción", 1)[0].count("\n") + 1
+                    answer = {"puntos": [""] * n}
                 elif '{"texto"' in prompt:
                     w.llm_prompts.append("correct")
                     text = prompt.split("Transcripción:\n", 1)[1]

@@ -58,18 +58,29 @@ class LLMUnavailable(Exception):
         self.daily_quota = daily_quota
 
 
+def _chat_body(prompt: str, model: str, temperature: float) -> dict:
+    if "gemma" in model:
+        # Gemma on the Gemini API takes neither system instructions nor JSON mode: both go in the prompt.
+        return {
+            "model": model,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": f"{SYSTEM_PROMPT}\n\n{prompt}"}],
+        }
+    return {
+        "model": model,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+    }
+
+
 def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature: float = 0.2):
     """One chat completion asking for JSON. Raises LLMUnavailable when the LLM cannot answer now."""
     try:
         r = requests.post(
             f"{base_url.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "temperature": temperature,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-            },
+            json=_chat_body(prompt, model, temperature),
             timeout=(15, 300),
         )
     except (requests.ConnectionError, requests.Timeout) as exc:
@@ -77,7 +88,8 @@ def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature:
     if r.status_code in (404, 429) or r.status_code >= 500:
         # 404: the model was retired (Gemini renames them often); the next fallback model is tried.
         # Free tier quota or a Gemini outage: not the episode's fault.
-        daily = r.status_code == 429 and "perday" in r.text.lower()
+        # A missing model counts as out for the day too, so later runs do not ask for it again.
+        daily = r.status_code == 404 or (r.status_code == 429 and "perday" in r.text.lower())
         raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}", daily_quota=daily)
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.
@@ -146,7 +158,15 @@ def _metadata(data, transcript: str) -> dict:
     books = biblia.books_in(data.get("libros") or [], transcript)
     # Books quoted with a chapter («Josué 22», «Isaías capítulo 6») count even if the LLM missed them.
     books += [b for b in biblia.books_cited(transcript) if b not in books]
-    return {"points": points, "books": books, "topics": biblia.topics_in(data.get("temas") or [])}
+    summary = re.sub(r"\s+", " ", str(data.get("resumen") or "")).strip()
+    # The one-sentence summary is shown above the points: a point that repeats it is dropped.
+    if summary:
+        points = [p for p in points if _similar(p, summary) < 0.8]
+    return {"summary": summary, "points": points, "books": books, "topics": biblia.topics_in(data.get("temas") or [])}
+
+
+def _similar(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.lower().split(), b.lower().split()).ratio()
 
 
 def summarize_full(
@@ -155,12 +175,17 @@ def summarize_full(
     """{"points", "books", "topics"}: books and topics are validated against fixed lists."""
     prompt = (
         f"Título del devocional: {title}\n\n"
-        f"1. Escribe entre {n_min} y {n_max} puntos clave de este devocional (frases breves).\n"
-        "2. Lista TODOS los libros de la Biblia de los que se habla, que se citan o que se leen en la "
+        "1. Escribe un resumen de UNA frase con la idea central del devocional.\n"
+        f"2. Escribe entre {n_min} y {n_max} puntos clave (frases breves) que desarrollen el devocional. "
+        "Usa en cada punto las mismas palabras y expresiones que dice el predicador en la transcripción "
+        "(cambia lo mínimo para que la frase sea correcta): sin sinónimos ni términos teológicos que él no "
+        "diga. Ningún punto puede repetir el resumen ni decir lo mismo con otras palabras.\n"
+        "3. Lista TODOS los libros de la Biblia de los que se habla, que se citan o que se leen en la "
         "transcripción, con su nombre en español (por ejemplo «Isaías», «1 Corintios»). Si se habla de "
         "varios libros, inclúyelos todos. Solo los que se nombran; si no se nombra ninguno, lista vacía.\n"
-        f"3. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
-        'Responde solo con JSON de la forma {"puntos": ["..."], "libros": ["..."], "temas": ["..."]}.\n\n'
+        f"4. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
+        'Responde solo con JSON de la forma {"resumen": "...", "puntos": ["..."], "libros": ["..."], '
+        '"temas": ["..."]}.\n\n'
         f"Transcripción:\n{transcript}"
     )
     return _metadata(chat_json(prompt, base_url, model, api_key), transcript)
@@ -173,16 +198,23 @@ def review_summary(
     summary: dict, transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
 ) -> tuple[dict, str]:
     """A second prompt checks the summary against the transcript. Returns (summary, reason of the change)."""
-    current = {"puntos": summary["points"], "libros": summary["books"], "temas": summary["topics"]}
+    current = {
+        "resumen": summary.get("summary", ""),
+        "puntos": summary["points"],
+        "libros": summary["books"],
+        "temas": summary["topics"],
+    }
     prompt = (
         f"Título del devocional: {title}\n\n"
         "Revisa este resumen generado a partir de la transcripción de abajo:\n"
         f"{json.dumps(current, ensure_ascii=False)}\n\n"
-        f"Comprueba que: los {n_min}-{n_max} puntos dicen solo lo que dice la transcripción; están todos los "
+        f"Comprueba que: el resumen y los {n_min}-{n_max} puntos dicen solo lo que dice la transcripción; "
+        "cada punto usa las palabras y expresiones del predicador (no sinónimos ni términos que él no diga); "
+        "ningún punto repite el resumen (ni lo dice con otras palabras); están todos los "
         "libros de la Biblia de los que se habla (y ninguno que no se nombre); los temas son de esta lista y "
         f"encajan: {', '.join(biblia.TOPICS)}.\n"
         'Si todo está bien responde {"ok": true}. Si no, responde {"ok": false, "motivo": "...", '
-        '"puntos": [...], "libros": [...], "temas": [...]} con el resumen corregido completo.\n\n'
+        '"resumen": "...", "puntos": [...], "libros": [...], "temas": [...]} con todo corregido.\n\n'
         f"Transcripción:\n{transcript}"
     )
     data = chat_json(prompt, base_url, model, api_key, temperature=0)
@@ -217,16 +249,67 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-zñ]+", text)
 
 
-def point_support(point: str, transcript_words: set[str]) -> float:
-    """Share of the point's content words (5+ letters, not stopwords) that appear in the transcript.
+# Light Spanish stemmer (suffix stripping, longest first): "perseverar"/"persevera"/"perseverancia" and
+# "reconoció"/"reconocer" share a stem. Words are lowercase without accents.
+_SUFFIXES = sorted(
+    """
+    amientos imientos aciones iciones amiento imiento ancias encias adoras adores ación ición mente ancia
+    encia ables ibles istas adora ador able ible ista osos osas ando iendo aron ieron aban abas ados idos
+    adas idas amos emos imos aba ada ado ida ido ara era ira aste iste ar er ir an en as es os ia io a e o s
+    """.split(),
+    key=len,
+    reverse=True,
+)
 
-    Words match on their first 5 letters, so "perdonar" is supported by "perdón"/"perdonamos".
+
+def _stem(word: str) -> str:
+    for suf in _SUFFIXES:
+        if word.endswith(suf) and len(word) - len(suf) >= 4:
+            return word[: -len(suf)]
+    return word
+
+
+def point_support(point: str, transcript_words: set[str]) -> float:
+    """Share of the point's content words (5+ letters, not stopwords) that the transcript also uses.
+
+    A word counts when its stem or its first 5 letters match a word of the transcript, so "perdonar" is
+    supported by "perdón"/"perdonamos" and "perseverancia" by "persevera".
     """
     words = [w for w in _words(point.replace(UNCLEAR, " ")) if len(w) >= 5 and w not in _STOP]
     if not words:
         return 1.0
-    stems = {w[:5] for w in transcript_words}
-    return sum(w[:5] in stems for w in words) / len(words)
+    prefixes = {w[:5] for w in transcript_words}
+    stems = {_stem(w) for w in transcript_words}
+    return sum(w[:5] in prefixes or _stem(w) in stems for w in words) / len(words)
+
+
+def weak_points(points: list[str], transcript: str, min_support: float) -> list[int]:
+    """Indexes of the points whose words are not the preacher's (support below min_support)."""
+    tw = set(_words(transcript))
+    return [i for i, p in enumerate(points) if point_support(p, tw) < min_support]
+
+
+FIX_POINTS_PROMPT = (
+    "Estos puntos clave de un devocional no usan las palabras del predicador. Reescribe SOLO estos puntos "
+    "usando las mismas palabras y expresiones que él dice en la transcripción (cambia lo mínimo para que la "
+    "frase sea correcta), sin sinónimos ni términos que él no diga. Si un punto no está en la transcripción, "
+    "devuelve una cadena vacía en su lugar.\n"
+    'Responde solo con JSON de la forma {{"puntos": ["...", ...]}}, en el mismo orden.\n\n'
+    "Puntos:\n{points}\n\nTranscripción:\n{text}"
+)
+
+
+def fix_points(points: list[str], transcript: str, base_url: str, model: str, api_key: str) -> list[str]:
+    """Rewrite the given points with the preacher's own words. Same length as the input ("" = drop)."""
+    data = chat_json(
+        FIX_POINTS_PROMPT.format(points="\n".join(f"- {p}" for p in points), text=transcript),
+        base_url,
+        model,
+        api_key,
+        temperature=0,
+    )
+    out = [re.sub(r"\s+", " ", str(p)).strip(" -•\t") for p in (data or {}).get("puntos") or []]
+    return out if len(out) == len(points) else points
 
 
 def check_summary(points: list[str], transcript: str, n_min: int, n_max: int, min_support: float) -> list[str]:

@@ -117,7 +117,7 @@ def test_check_transcript():
 def test_metadata_accepts_fenced_json():
     data = ai._parse_json('```json\n{"puntos": ["- Uno", "Dos "], "libros": ["Isaías"], "temas": ["fe"]}\n```')
     meta = ai._metadata(data, "Leemos Isaías capítulo 6 y también Josué 22.")
-    assert meta == {"points": ["Uno", "Dos"], "books": ["Isaías", "Josué"], "topics": ["fe"]}
+    assert meta == {"summary": "", "points": ["Uno", "Dos"], "books": ["Isaías", "Josué"], "topics": ["fe"]}
     with pytest.raises(ValueError):
         ai._metadata({"otra": 1}, "")
 
@@ -192,3 +192,33 @@ def test_with_image_replaces_previous_fields():
         md, {"image": "/i.webp", "image_thumb": "/t.webp", "image_alt": "Un «altar»", "image_at": "t"}
     )
     assert out.count("image:") == 1 and 'image_alt: "Un «altar»"' in out and out.endswith("\n---\n\nbody\n")
+
+
+def test_metadata_drops_point_repeating_the_summary():
+    from devocionales import ai
+
+    data = {
+        "resumen": "Isaías reconoció que estaba perdido ante la santidad de Dios.",
+        "puntos": ["Isaías reconoció que estaba perdido ante la santidad de Dios", "Dios limpia al que se humilla"],
+        "libros": [],
+        "temas": [],
+    }
+    meta = ai._metadata(data, "Isaías")
+    assert meta["summary"].startswith("Isaías reconoció")
+    assert meta["points"] == ["Dios limpia al que se humilla"]
+
+
+def test_stemmed_overlap():
+    from devocionales import ai
+
+    tw = set(ai._words("Hay que perseverar y reconocer que estábamos perdidos"))
+    assert ai.point_support("La perseverancia nos hace reconocerlo", tw) == 1.0
+    assert ai.point_support("La santificación progresiva", tw) == 0.0
+
+
+def test_gemma_gets_no_system_prompt_nor_json_mode():
+    from devocionales import ai
+
+    body = ai._chat_body("hola", "gemma-4-31b-it", 0)
+    assert [m["role"] for m in body["messages"]] == ["user"] and "response_format" not in body
+    assert ai._chat_body("hola", "gemini-flash-latest", 0)["response_format"] == {"type": "json_object"}

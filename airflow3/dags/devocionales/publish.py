@@ -79,6 +79,7 @@ def render_markdown(
     suffix: str = "",
     text: str | None = None,
     generated: str = "",
+    summary: str = "",
 ) -> str:
     """Article in the format of src/content/devocionales of the web (Astro content collection).
 
@@ -98,7 +99,7 @@ def render_markdown(
         lines.append(f"generated: {_yaml_str(generated)}")
     lines += [
         f"source: {ep.source}",
-        f"description: {_yaml_str(points[0] if points else title)}",
+        f"description: {_yaml_str(summary or (points[0] if points else title))}",
         f"points: {_yaml_list(points)}",
         f"books: {_yaml_list(books or [])}",
         f"topics: {_yaml_list(topics or [])}",

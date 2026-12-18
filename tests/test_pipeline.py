@@ -27,6 +27,8 @@ def settings(world, **over) -> Settings:
         min_point_support=0.6,
         control_url=f"{world.url}/control",
         llm_pause_s=0,
+        llm_pause_gemma_s=0,
+        llm_correct_models=[],  # empty: the correction uses the main chain too
     )
     for k, v in over.items():
         setattr(cfg, k, v)
@@ -281,3 +283,22 @@ def test_regenerate_requests_go_before_the_backlog(world, monkeypatch):
     cfg = settings(world, rss_url="https://feed/rss", max_episodes_per_run=2, inbox_url="")
     keys = [e.key for e in pipeline.discover(cfg, SECRETS, {}, first={"rss:1"})]
     assert keys == ["rss:1", "rss:3"]
+
+
+def test_weak_points_are_rewritten_or_dropped(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.cached_transcription(ep, cfg, sources.Inbox(cfg.inbox_url, SECRETS.inbox_token), None)
+    good = world.default_points()
+    world.llm_points = good + ["Punto inventado sobre astronautas marcianos", "Otro sobre cohetes lunares"]
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert "fix" in world.llm_prompts
+    assert entry["status"] == "auto-merge", entry["problems"]
+    assert not any("marcianos" in md for md in world.files.values())
+
+
+def test_correction_has_its_own_model_chain(world):
+    cfg = settings(world, llm_model="flash", llm_fallback_models=["lite"], llm_correct_models=["lite-fix"])
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.process(ep, cfg, SECRETS)
+    assert world.llm_models[:3] == ["lite-fix", "flash", "flash"]
