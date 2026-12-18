@@ -36,6 +36,7 @@ class ImageUnavailable(Exception):
 SCENE_PROMPT = (
     "Vas a encargar una ilustración para un devocional cristiano titulado «{title}». Sus ideas clave:\n"
     "{points}\n\n"
+    "{extra}"
     "Describe UNA escena sencilla y concreta que represente la idea central: personas corrientes (de hoy o "
     "de tiempos bíblicos), objetos o paisajes. Reglas: nada de texto, letras, números ni carteles en la "
     "imagen; no muestres la cara de Dios ni de Jesús (si hace falta, solo luz, unas manos o una figura de "
@@ -52,9 +53,29 @@ STYLE = (
 )
 
 
-def scene(title: str, points: list[str], base_url: str, model: str, api_key: str) -> dict:
+EXTRA_PROMPT = (
+    "Quien lleva la web pide además esto para la imagen (tenlo en cuenta en la escena y el ambiente, pero las "
+    "reglas de abajo mandan siempre): «{text}»\n\n"
+)
+
+
+def clean_wish(text: str | None, limit: int = 300) -> str:
+    """Free text from the admin («Describe cómo quieres las imágenes»): no URLs, markup or brackets, one line."""
+    t = re.sub(r"https?://\S+|www\.\S+", " ", str(text or ""))
+    t = re.sub(r"<[^>]*>|[{}\[\]<>`*_#|\\]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()[:limit]
+
+
+def scene(title: str, points: list[str], base_url: str, model: str, api_key: str, wish: str = "") -> dict:
+    wish = clean_wish(wish)
+    if wish:
+        log.info("Image wish from the admin: %s", wish)
     data = ai.chat_json(
-        SCENE_PROMPT.format(title=title, points="\n".join(f"- {p}" for p in points[:8])),
+        SCENE_PROMPT.format(
+            title=title,
+            points="\n".join(f"- {p}" for p in points[:8]),
+            extra=EXTRA_PROMPT.format(text=wish) if wish else "",
+        ),
         base_url,
         model,
         api_key,

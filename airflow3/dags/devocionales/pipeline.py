@@ -438,7 +438,8 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int, budget: dict | None 
             out = True
             break
         try:
-            sc = llm(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [])
+            wish = d.get("descripcion") or chosen.get("descripcion") or ""
+            sc = llm(imagenes.scene, d.get("titulo", ""), d.get("puntos") or [], wish=wish)
             raw, used = imagenes.draw_measured(
                 estilos.style_prompt(style) + sc["scene"],
                 cfg.cf_account_id,
