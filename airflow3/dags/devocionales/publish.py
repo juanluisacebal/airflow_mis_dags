@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import re
+import time
 import unicodedata
 
 import requests
@@ -108,6 +109,7 @@ class GitHub:
     def __init__(self, token: str, repo: str, session: requests.Session | None = None, api: str = API):
         self.repo = repo
         self.api = api.rstrip("/")
+        self.sleep = time.sleep
         self.http = session or requests.Session()
         self.http.headers.update(
             {
@@ -159,9 +161,21 @@ class GitHub:
         # No required checks on the base branch (GitHub refuses auto-merge on a PR that is already clean) or
         # auto-merge disabled in the repo settings: merge now. CI on main still gates the deploy.
         if "clean status" in msg.lower() or "auto merge is not allowed" in msg.lower():
-            self._req("PUT", f"/repos/{self.repo}/pulls/{pr['number']}/merge", json={"merge_method": "squash"})
+            self.merge(pr)
             return "merged"
         raise RuntimeError(f"auto-merge: {msg}")
+
+    def merge(self, pr: dict, tries: int = 8, pause: float = 5.0) -> None:
+        """Squash-merge now. Right after a push GitHub is still computing mergeability and answers 405,
+        so wait and retry a few times before giving up."""
+        path = f"/repos/{self.repo}/pulls/{pr['number']}/merge"
+        for attempt in range(tries):
+            r = self._req("PUT", path, ok=(200, 405), json={"merge_method": "squash"})
+            if r.status_code == 200:
+                return
+            log.info("PR #%s not mergeable yet (try %d/%d), waiting", pr["number"], attempt + 1, tries)
+            self.sleep(pause)
+        raise RuntimeError(f"GitHub PUT {path}: still not mergeable after {tries} tries")
 
     def comment(self, pr: dict, text: str) -> None:
         self._req("POST", f"/repos/{self.repo}/issues/{pr['number']}/comments", json={"body": text})

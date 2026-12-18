@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from conftest import HAS_ESPEAK, HAS_WHISPER
 
-from devocionales import ai, pipeline, sources
+from devocionales import ai, pipeline, publish, sources
 from devocionales.config import Secrets, Settings
 from devocionales.sources import Episode
 
@@ -145,3 +145,14 @@ def test_retired_model_falls_back(world):
     world.llm_status, world.llm_ok_models = 404, {"ok"}
     assert pipeline.process(ep, cfg, SECRETS)["status"] == "auto-merge"
     assert world.llm_models == ["retired", "ok"]
+
+
+def test_direct_merge_waits_until_mergeable(world, monkeypatch):
+    monkeypatch.setattr(publish.time, "sleep", lambda s: None)
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.automerge_error = "Auto merge is not allowed for this repository"
+    world.not_mergeable_times = 2
+    assert pipeline.process(ep, cfg, SECRETS)["status"] == "merged"
+    merges = [c for c in world.calls if c == ("PUT", "/gh/repos/juanluisacebal/es.pazyesperanzaalbacete/pulls/7/merge")]
+    assert len(merges) == 3
