@@ -142,7 +142,10 @@ class GitHub:
         base_sha = self._req("GET", f"{repo}/git/ref/heads/{base}").json()["object"]["sha"]
         r = self._req("POST", f"{repo}/git/refs", ok=(201, 422), json={"ref": f"refs/heads/{branch}", "sha": base_sha})
         if r.status_code == 422:
-            log.info("Branch %s already exists, reusing it", branch)
+            # A branch left by an earlier attempt is based on an old main and its PR may conflict: start it
+            # again from the current main (the PR, if open, follows the branch).
+            self._req("PATCH", f"{repo}/git/refs/heads/{branch}", json={"sha": base_sha, "force": True})
+            log.info("Branch %s already existed: reset to %s %s", branch, base, base_sha[:7])
         existing = self._req("GET", f"{repo}/contents/{path}", ok=(200, 404), params={"ref": branch})
         put = {
             "message": f"Devocional: {title}",
@@ -219,7 +222,8 @@ class GitHub:
                 return
             log.info("PR #%s not mergeable yet (try %d/%d), waiting", pr["number"], attempt + 1, tries)
             self.sleep(pause)
-        raise RuntimeError(f"GitHub PUT {path}: still not mergeable after {tries} tries")
+        state = self._req("GET", f"/repos/{self.repo}/pulls/{pr['number']}").json().get("mergeable_state", "?")
+        raise RuntimeError(f"GitHub PUT {path}: still not mergeable after {tries} tries (state: {state})")
 
     def comment(self, pr: dict, text: str) -> None:
         self._req("POST", f"/repos/{self.repo}/issues/{pr['number']}/comments", json={"body": text})

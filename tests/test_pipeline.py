@@ -302,3 +302,11 @@ def test_correction_has_its_own_model_chain(world):
     [ep] = pipeline.discover(cfg, SECRETS, {})
     pipeline.process(ep, cfg, SECRETS)
     assert world.llm_models[:3] == ["lite-fix", "flash", "flash"]
+
+
+def test_existing_branch_is_reset_to_main(world):
+    cfg = settings(world)
+    world.branch_exists = True
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.process(ep, cfg, SECRETS)
+    assert any(m == "PATCH" and "/git/refs/heads/devocional/" in p for m, p in world.calls)

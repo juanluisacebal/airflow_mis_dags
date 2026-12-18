@@ -214,7 +214,7 @@ def world(tmp_path):
             if u.path.endswith("/git/commits"):
                 return self._send(201, {"sha": "commit1"})
             if u.path.endswith("/git/refs"):
-                return self._send(201, {})
+                return self._send(422 if getattr(w, "branch_exists", False) else 201, {})
             if u.path.endswith("/pulls"):
                 pr = {"number": 7, "node_id": "PR_7", "html_url": "https://github.example/pr/7", **json.loads(body)}
                 w.prs.append(pr)

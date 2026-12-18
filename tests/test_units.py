@@ -222,3 +222,19 @@ def test_gemma_gets_no_system_prompt_nor_json_mode():
     body = ai._chat_body("hola", "gemma-4-31b-it", 0)
     assert [m["role"] for m in body["messages"]] == ["user"] and "response_format" not in body
     assert ai._chat_body("hola", "gemini-flash-latest", 0)["response_format"] == {"type": "json_object"}
+
+
+def test_correction_never_adds_placeholders_nor_removes_words():
+    from devocionales import ai
+
+    original = "y vi al Señor sentado en un trono Excerso y grime y sus faldas llenaban el templo"
+    assert ai.correction_ok(original, original.replace("Excerso", "excelso").replace("grime", "sublime"))[0]
+    assert not ai.correction_ok(original, original.replace("grime", "[no claro]"))[0]
+    assert not ai.correction_ok(original, original.replace(" y grime", ""))[0]
+
+
+def test_points_with_placeholders_are_dropped():
+    from devocionales import ai
+
+    meta = ai._metadata({"puntos": ["Dios es santo", "Isaías vio [no claro]"], "libros": [], "temas": []}, "Dios")
+    assert meta["points"] == ["Dios es santo"]
