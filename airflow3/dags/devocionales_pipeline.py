@@ -60,6 +60,14 @@ def devocionales_pipeline():
             if not (k.startswith("rss:") and v.get("pr") and control is not None):
                 return False  # inbox audio is gone once published
             aid = v.get("id") or pipeline.article_id(cfg, k, v.get("title", ""), v.get("date", ""))
+            # «Regenerar» in the admin: a new version while the current one stays visible. Also for hidden
+            # ones (they stay hidden: that flag lives in the web), and before the backlog.
+            asked = control.get("regenerar", {}).get(aid, "")
+            if asked and asked > v.get("at", ""):
+                log.info("%s: regenerate requested in the admin, processing it again first", aid)
+                pipeline.forget_transcript(k)
+                first.add(k)
+                return True
             if aid in control["ocultos"]:
                 return False
             # Only a devotional deleted in the admin is processed again: published ones are never
@@ -71,12 +79,13 @@ def devocionales_pipeline():
                 return True
             return False
 
+        first: set[str] = set()
         done = {
             k: v
             for k, v in state.items()
             if (v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS) and not redo(k, v)
         }
-        return [e.to_dict() for e in pipeline.discover(cfg, secrets, done)]
+        return [e.to_dict() for e in pipeline.discover(cfg, secrets, done, first)]
 
     # One episode at a time: transcription takes most of the CPU of the server.
     @task(max_active_tis_per_dagrun=1, execution_timeout=timedelta(hours=8))

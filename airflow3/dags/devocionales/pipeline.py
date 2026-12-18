@@ -23,8 +23,10 @@ from devocionales.sources import Episode
 log = logging.getLogger(__name__)
 
 
-def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
-    """New episodes from the RSS feed and the inbox that are not in the processed registry."""
+def discover(cfg: Settings, secrets: Secrets, processed: dict, first: set[str] | None = None) -> list[Episode]:
+    """New episodes from the RSS feed and the inbox that are not in the processed registry.
+
+    Keys in `first` (regenerate requests from the admin) go before everything else."""
     found: list[Episode] = []
     if cfg.rss_url:
         try:
@@ -44,6 +46,7 @@ def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
         log.warning("Inbox skipped: Variable devocionales_inbox_token is not set")
 
     new = [e for e in found if e.key not in processed]
+    new.sort(key=lambda e: e.key not in (first or set()))  # stable: the rest keep their order
     log.info("Found %d episodes, %d new; processing up to %d", len(found), len(new), cfg.max_episodes_per_run)
     return new[: cfg.max_episodes_per_run]
 
@@ -147,6 +150,7 @@ def web_control(cfg: Settings, secrets: Secrets) -> dict | None:
         return {
             "ocultos": set(data.get("ocultos") or []),
             "eliminados": dict(data.get("eliminados") or {}),
+            "regenerar": dict(data.get("regenerar") or {}),
             "sin_imagen": list(data.get("sin_imagen") or []),
         }
     except Exception:
