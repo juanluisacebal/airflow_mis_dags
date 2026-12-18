@@ -91,6 +91,9 @@ CORRECTION_PROMPT = (
     "Esta es la transcripción automática de un devocional cristiano en español. Corrige SOLO las palabras "
     "que estén mal transcritas: nombres propios, nombres y libros de la Biblia, lugares y palabras que "
     "claramente se oyeron mal (por ejemplo «Osías» en vez de «Uzías» si el contexto es Isaías 6). "
+    "Los nombres bíblicos van como en la Nueva Versión Internacional (NVI), que es la que suele usar el "
+    "predicador (por ejemplo «Finés»); si el texto sigue claramente la Reina-Valera 1960 (por ejemplo "
+    "«Finees»), respeta esa forma. "
     "No reformules, no resumas, no cambies el orden, no añadas ni quites frases y no corrijas el estilo "
     "oral. Si no hay nada que corregir, devuelve el texto igual.\n"
     'Responde solo con JSON de la forma {{"texto": "...", "cambios": ["antes -> después", ...]}}.\n\n'
