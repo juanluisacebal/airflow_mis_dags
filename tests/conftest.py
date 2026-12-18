@@ -1,0 +1,166 @@
+"""Fake services for the pipeline test: inbox, transcriber, LLM and GitHub on one local HTTP server.
+
+The audio is synthetic (espeak-ng speech when available, otherwise a tone): no real recordings of the
+church. When faster-whisper is installed (CI), the fake transcriber really transcribes with Whisper tiny.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import threading
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+SPEECH = (
+    "Buenos días. Hoy hablamos de la paz que Dios nos da. Jesús dijo: la paz os dejo, mi paz os doy. "
+    "Esa paz no depende de las circunstancias. Cuando tenemos miedo podemos orar y confiar. "
+    "La esperanza cristiana descansa en las promesas de Dios. Oremos juntos esta mañana."
+)
+HAS_ESPEAK = shutil.which("espeak-ng") is not None
+try:
+    import faster_whisper  # noqa: F401
+
+    HAS_WHISPER = True
+except ImportError:
+    HAS_WHISPER = False
+
+
+def make_audio(path: Path) -> Path:
+    if HAS_ESPEAK:
+        subprocess.run(["espeak-ng", "-v", "es", "-s", "140", "-w", str(path), SPEECH], check=True)
+        return path
+    rate = 16000
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / 8))) for i in range(rate * 2)))
+    return path
+
+
+class FakeWorld:
+    def __init__(self, audio: Path):
+        self.audio = audio
+        self.inbox = [{"id": "abc123", "titulo": "La paz de Dios", "fecha": "2026-12-18", "spotify": ""}]
+        self.inbox_reports: list[dict] = []
+        self.files: dict[str, str] = {}
+        self.prs: list[dict] = []
+        self.calls: list[tuple[str, str]] = []
+        self.llm_points: list[str] | None = None
+        self.transcripts: list[str] = []
+        self._model = None
+
+    def transcribe(self, data: bytes) -> dict:
+        if not HAS_WHISPER:
+            text = SPEECH
+            return {"language": "es", "duration": 10.0, "model": "fake", "text": text, "segments": []}
+        from faster_whisper import WhisperModel
+
+        if self._model is None:
+            root = os.environ.get("WHISPER_MODEL_DIR", str(Path(__file__).parent.parent / ".models"))
+            self._model = WhisperModel("tiny", device="cpu", compute_type="int8", download_root=root)
+        tmp = self.audio.with_suffix(".upload")
+        tmp.write_bytes(data)
+        segs, info = self._model.transcribe(str(tmp), language="es", vad_filter=True)
+        segs = [{"start": s.start, "end": s.end, "text": s.text.strip()} for s in segs]
+        return {
+            "language": info.language,
+            "duration": info.duration,
+            "model": "tiny",
+            "text": " ".join(s["text"] for s in segs),
+            "segments": segs,
+        }
+
+    def default_points(self) -> list[str]:
+        # Points built only from words of the transcript, so they pass the grounding check.
+        words = [w for w in re.findall(r"\w+", self.transcripts[-1]) if len(w) > 2] or ["paz"]
+        return [" ".join(words[i : i + 6]) for i in range(0, 30, 6)]
+
+
+@pytest.fixture
+def world(tmp_path):
+    w = FakeWorld(make_audio(tmp_path / "speech.wav"))
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, status: int, body=None, raw: bytes | None = None):
+            data = raw if raw is not None else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _body(self) -> bytes:
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+        def do_GET(self):  # noqa: N802
+            u = urlparse(self.path)
+            w.calls.append(("GET", u.path))
+            if u.path.startswith("/inbox"):
+                assert self.headers["Authorization"] == "Bearer inbox-token"
+                if u.path == "/inbox":
+                    return self._send(200, {"pendientes": w.inbox})
+                return self._send(200, raw=w.audio.read_bytes())
+            if u.path.endswith("/git/ref/heads/main"):
+                return self._send(200, {"object": {"sha": "base"}})
+            if "/contents/" in u.path:
+                return self._send(404, {"message": "Not Found"})
+            if u.path.endswith("/pulls"):
+                return self._send(200, [])
+            return self._send(404, {})
+
+        def do_POST(self):  # noqa: N802
+            u = urlparse(self.path)
+            w.calls.append(("POST", u.path))
+            body = self._body()
+            if u.path.startswith("/inbox/"):
+                w.inbox_reports.append(json.loads(body))
+                return self._send(200, {"ok": True})
+            if u.path == "/transcribe":
+                assert parse_qs(u.query)["language"] == ["es"]
+                result = w.transcribe(body)
+                w.transcripts.append(result["text"])
+                return self._send(200, result)
+            if u.path == "/llm/chat/completions":
+                assert self.headers["Authorization"] == "Bearer llm-key"
+                points = w.llm_points if w.llm_points is not None else w.default_points()
+                content = json.dumps({"puntos": points}, ensure_ascii=False)
+                return self._send(200, {"choices": [{"message": {"content": content}}]})
+            if u.path.endswith("/git/refs"):
+                return self._send(201, {})
+            if u.path.endswith("/pulls"):
+                pr = {"number": 7, "node_id": "PR_7", "html_url": "https://github.example/pr/7", **json.loads(body)}
+                w.prs.append(pr)
+                return self._send(201, pr)
+            if u.path.endswith("/graphql"):
+                return self._send(200, {"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}})
+            return self._send(404, {})
+
+        def do_PUT(self):  # noqa: N802
+            u = urlparse(self.path)
+            w.calls.append(("PUT", u.path))
+            body = json.loads(self._body())
+            if "/contents/" in u.path:
+                import base64
+
+                w.files[u.path.split("/contents/")[1]] = base64.b64decode(body["content"]).decode()
+                return self._send(201, {})
+            return self._send(404, {})
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    w.url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    yield w
+    httpd.shutdown()

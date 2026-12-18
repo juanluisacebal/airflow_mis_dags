@@ -1,0 +1,167 @@
+"""Markdown article for the church web and the pull request that publishes it."""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import logging
+import re
+import unicodedata
+
+import requests
+
+from devocionales.sources import Episode
+
+log = logging.getLogger(__name__)
+API = "https://api.github.com"
+
+
+def slugify(text: str, max_len: int = 60) -> str:
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text[:max_len].rstrip("-") or "devocional"
+
+
+def paragraphs(segments: list[dict], text: str, max_chars: int = 700) -> list[str]:
+    """Group Whisper segments into readable paragraphs (falls back to the plain text)."""
+    if not segments:
+        return [text.strip()] if text.strip() else []
+    out, cur = [], ""
+    for s in segments:
+        t = (s.get("text") or "").strip()
+        if not t:
+            continue
+        cur = f"{cur} {t}".strip()
+        if len(cur) >= max_chars and cur[-1:] in ".?!":
+            out.append(cur)
+            cur = ""
+    if cur:
+        out.append(cur)
+    return out
+
+
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]#|~])")
+
+
+def md_text(s: str) -> str:
+    """Plain text safe inside Markdown: HTML escaped and Markdown syntax neutralized."""
+    s = _MD_SPECIAL.sub(r"\\\1", html.escape(s.strip()))
+    return re.sub(r"^(\d+)([.)])", r"\1\\\2", re.sub(r"^([>+-])", r"\\\1", s))
+
+
+def _yaml_str(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)  # a JSON string is a valid YAML double-quoted scalar
+
+
+def render_markdown(ep: Episode, points: list[str], transcription: dict) -> str:
+    """Article in the format of src/content/devocionales of the web (Astro content collection)."""
+    esc = md_text  # transcript and summary are plain text: no HTML/Markdown injection
+    lines = [
+        "---",
+        f"title: {_yaml_str(ep.title)}",
+        f"date: {ep.date}",
+    ]
+    if ep.spotify_url:
+        lines.append(f"spotify: {_yaml_str(ep.spotify_url)}")
+    lines += [
+        f"source: {ep.source}",
+        f"description: {_yaml_str(points[0] if points else ep.title)}",
+        "---",
+        "",
+        "## Puntos clave",
+        "",
+    ]
+    lines += [f"- {esc(p)}" for p in points] or ["- (sin resumen)"]
+    lines.append("")
+    if ep.spotify_url:
+        lines += [f"[Escúchalo en Spotify]({ep.spotify_url})", ""]
+    lines += ["<details>", "<summary>Transcripción completa</summary>", ""]
+    lines += [f"{esc(p)}\n" for p in paragraphs(transcription.get("segments") or [], transcription.get("text", ""))]
+    lines += [
+        "<p><small>Transcripción automática: puede contener errores.</small></p>",
+        "",
+        "</details>",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+class GitHub:
+    def __init__(self, token: str, repo: str, session: requests.Session | None = None, api: str = API):
+        self.repo = repo
+        self.api = api.rstrip("/")
+        self.http = session or requests.Session()
+        self.http.headers.update(
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+        )
+
+    def _req(self, method: str, path: str, ok=(200, 201), **kw) -> requests.Response:
+        r = self.http.request(method, f"{self.api}{path}", timeout=60, **kw)
+        if r.status_code not in ok:
+            raise RuntimeError(f"GitHub {method} {path}: {r.status_code} {r.text[:300]}")
+        return r
+
+    def open_pr(self, branch: str, base: str, path: str, content: str, title: str, body: str) -> dict:
+        """Create (or reuse) the branch, write the file and open (or reuse) the PR. Idempotent."""
+        repo = f"/repos/{self.repo}"
+        base_sha = self._req("GET", f"{repo}/git/ref/heads/{base}").json()["object"]["sha"]
+        r = self._req("POST", f"{repo}/git/refs", ok=(201, 422), json={"ref": f"refs/heads/{branch}", "sha": base_sha})
+        if r.status_code == 422:
+            log.info("Branch %s already exists, reusing it", branch)
+        existing = self._req("GET", f"{repo}/contents/{path}", ok=(200, 404), params={"ref": branch})
+        put = {
+            "message": f"Devocional: {title}",
+            "content": base64.b64encode(content.encode()).decode(),
+            "branch": branch,
+        }
+        if existing.status_code == 200:
+            put["sha"] = existing.json()["sha"]
+        self._req("PUT", f"{repo}/contents/{path}", json=put)
+        owner = self.repo.split("/")[0]
+        prs = self._req("GET", f"{repo}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}).json()
+        if prs:
+            return prs[0]
+        return self._req(
+            "POST", f"{repo}/pulls", json={"title": f"Devocional: {title}", "head": branch, "base": base, "body": body}
+        ).json()
+
+    def enable_auto_merge(self, pr: dict) -> str:
+        """Squash-merge once the required checks pass. Returns "auto-merge" or "merged"."""
+        q = """mutation($id: ID!) {
+          enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId }
+        }"""
+        r = self._req("POST", "/graphql", json={"query": q, "variables": {"id": pr["node_id"]}}).json()
+        if not r.get("errors"):
+            return "auto-merge"
+        msg = json.dumps(r["errors"])[:300]
+        # No required checks on the base branch: GitHub refuses auto-merge on a PR that is already clean.
+        if "clean status" in msg.lower():
+            self._req("PUT", f"/repos/{self.repo}/pulls/{pr['number']}/merge", json={"merge_method": "squash"})
+            return "merged"
+        raise RuntimeError(f"auto-merge: {msg}")
+
+    def comment(self, pr: dict, text: str) -> None:
+        self._req("POST", f"/repos/{self.repo}/issues/{pr['number']}/comments", json={"body": text})
+
+
+def pr_body(ep: Episode, transcription: dict, problems: list[str]) -> str:
+    mins = round((transcription.get("duration") or 0) / 60)
+    lines = [
+        f"Devocional del {ep.date} ({'RSS del programa' if ep.source == 'rss' else 'buzón del admin'}), "
+        f"{mins} min de audio, transcrito con Whisper ({transcription.get('model', '?')}) y resumido con IA.",
+        "",
+    ]
+    if ep.spotify_url:
+        lines += [f"Spotify: {ep.spotify_url}", ""]
+    if problems:
+        lines += ["**Sin merge automático: revisar antes de publicar.**", ""] + [f"- {p}" for p in problems]
+    else:
+        lines.append("Pasa las comprobaciones: se publica solo cuando el CI esté en verde.")
+    lines += ["", "_PR abierto por el DAG `devocionales_pipeline` de airflow3._"]
+    return "\n".join(lines)

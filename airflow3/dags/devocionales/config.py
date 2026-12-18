@@ -1,0 +1,72 @@
+"""Configuration of the devotionals pipeline.
+
+This repository is public and the Airflow UI shows DAG code to any GitHub login, so nothing here is
+sensitive. Settings live in the Airflow Variable `devocionales_config` (JSON, created with these defaults
+on the first run so it can be edited in the UI); secrets come from masked Variables set through the
+server environment (AIRFLOW_VAR_DEVOCIONALES_*), never from this code.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+
+CONFIG_VARIABLE = "devocionales_config"
+STATE_VARIABLE = "devocionales_state"
+
+# Names contain api_key/token: Airflow masks their values in logs and in the UI.
+SECRET_VARIABLES = {
+    "llm_api_key": "devocionales_gemini_api_key",
+    "github_token": "devocionales_github_token",
+    "inbox_token": "devocionales_inbox_token",
+}
+
+
+@dataclass
+class Settings:
+    # Spotify for Creators RSS of the show. Empty until it is enabled: the DAG then only reads the inbox.
+    rss_url: str = ""
+    # Audio uploaded from admin.pazyesperanzaalbacete.es («Subir devocional»).
+    inbox_url: str = "https://pazyesperanzaalbacete.es/api/devocionales/buzon"
+    transcriber_url: str = "http://transcriber:9000"
+    language: str = "es"
+    # Gemini through its OpenAI-compatible endpoint.
+    llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    llm_model: str = "gemini-flash-latest"
+    github_api: str = "https://api.github.com"
+    github_repo: str = "juanluisacebal/es.pazyesperanzaalbacete"
+    github_base: str = "main"
+    content_dir: str = "src/content/devocionales"
+    auto_merge: bool = True
+    # Guards: below these the PR is opened but left for a human to review and merge.
+    min_transcript_words: int = 150
+    min_points: int = 5
+    max_points: int = 8
+    min_point_support: float = 0.6
+    max_episodes_per_run: int = 3
+    max_audio_mb: int = 400
+    # RSS items older than this date (YYYY-MM-DD) are ignored, so enabling the feed does not
+    # republish the whole back catalogue at once. Empty = no limit.
+    rss_since: str = ""
+    extra: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> Settings:
+        data = dict(data or {})
+        known = {f.name for f in fields(cls)} - {"extra"}
+        kwargs = {k: data.pop(k) for k in list(data) if k in known}
+        return cls(**kwargs, extra=data)
+
+    def to_dict(self) -> dict:
+        out = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "extra"}
+        out.update(self.extra)
+        return out
+
+
+@dataclass
+class Secrets:
+    llm_api_key: str = ""
+    github_token: str = ""
+    inbox_token: str = ""
+
+    def missing(self) -> list[str]:
+        return [SECRET_VARIABLES[k] for k in SECRET_VARIABLES if not getattr(self, k)]
