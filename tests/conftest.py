@@ -59,6 +59,7 @@ class FakeWorld:
         self.llm_points: list[str] | None = None
         self.llm_status = 200
         self.automerge_error = ""
+        self.not_mergeable_times = 0
         self.llm_ok_models: set[str] = set()
         self.llm_models: list[str] = []
         self.transcripts: list[str] = []
@@ -167,6 +168,9 @@ def world(tmp_path):
                 w.files[u.path.split("/contents/")[1]] = base64.b64decode(body["content"]).decode()
                 return self._send(201, {})
             if u.path.endswith("/merge"):
+                if w.not_mergeable_times > 0:
+                    w.not_mergeable_times -= 1
+                    return self._send(405, {"message": "Pull Request is not mergeable"})
                 return self._send(200, {"merged": True})
             return self._send(404, {})
 
