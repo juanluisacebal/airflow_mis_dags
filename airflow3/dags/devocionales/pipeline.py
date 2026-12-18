@@ -229,15 +229,16 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
                         log.warning("Summary review failed, keeping the summary: %s", exc)
                 points = meta["points"]
                 if weak := ai.weak_points(points, text, cfg.points_overlap_min):
+                    rewritten = list(points)
                     try:  # one rewrite of the weak points with the preacher's own words
                         fixed = llm(ai.fix_points, [points[i] for i in weak], text)
                         for i, p in zip(weak, fixed, strict=True):
-                            points[i] = p
+                            rewritten[i] = p  # "" = the LLM says it is not in the transcript
                     except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                         log.warning("Rewrite of weak points failed: %s", exc)
-                    still = set(ai.weak_points([p or "x" for p in points], text, cfg.points_overlap_min))
-                    kept = [p for i, p in enumerate(points) if p and i not in still]
-                    log.info("Weak points: %d rewritten, %d dropped", len(weak), len(points) - len(kept))
+                    kept = [p for p in rewritten if p and not ai.weak_points([p], text, cfg.points_overlap_min)]
+                    log.info("Weak points: %d, kept %d of %d points", len(weak), len(kept), len(points))
+                    # Too few good points left: keep the originals and leave the PR for review.
                     if len(kept) >= cfg.min_points_kept:
                         points = kept
                 problems += ai.check_summary(

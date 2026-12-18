@@ -117,7 +117,7 @@ def test_check_transcript():
 def test_metadata_accepts_fenced_json():
     data = ai._parse_json('```json\n{"puntos": ["- Uno", "Dos "], "libros": ["Isaías"], "temas": ["fe"]}\n```')
     meta = ai._metadata(data, "Leemos Isaías capítulo 6 y también Josué 22.")
-    assert meta == {"points": ["Uno", "Dos"], "books": ["Isaías", "Josué"], "topics": ["fe"]}
+    assert meta == {"summary": "", "points": ["Uno", "Dos"], "books": ["Isaías", "Josué"], "topics": ["fe"]}
     with pytest.raises(ValueError):
         ai._metadata({"otra": 1}, "")
 
