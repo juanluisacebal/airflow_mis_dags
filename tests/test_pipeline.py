@@ -317,6 +317,57 @@ def test_existing_branch_is_reset_to_main(world):
     assert any(m == "PATCH" and "/git/refs/heads/devocional/" in p for m, p in world.calls)
 
 
+def test_illustrate_uses_the_style_chosen_in_the_web_and_budgets_neurons(world):
+    from devocionales import estilos
+
+    cfg = settings(world, cf_api=f"{world.url}/cf", content_dir="src/content/devocionales", image_daily_neurons=1000)
+    world.control = {
+        "ocultos": [],
+        "eliminados": {},
+        "imagen_estilo": {"dibujo": "acuarela", "modelo": "@cf/black-forest-labs/flux-1-schnell"},
+        "sin_imagen": [
+            {"id": "a", "titulo": "a", "puntos": ["p"]},
+            {"id": "b", "titulo": "b", "puntos": ["p"], "estilo": "vidriera", "modelo": "@cf/x/no-existe"},
+            {"id": "c", "titulo": "c", "puntos": ["p"]},
+        ],
+    }
+    for i in "abc":
+        world.repo_files[f"src/content/devocionales/{i}.md"] = ARTICLE
+    world.cf_neurons = 400.0
+    budget = {"neurons": 100.0, "per_model": {}}
+    done, out = pipeline.illustrate(cfg, SECRETS, 3, budget)
+    assert [d["id"] for d in done] == ["a", "b"] and out  # a third image would go over 1000 neurons
+    assert world.cf_prompts[0].startswith(estilos.STYLES["acuarela"]["prompt"])
+    assert world.cf_prompts[1].startswith(estilos.STYLES["vidriera"]["prompt"])  # per-devotional style
+    assert world.cf_models == ["@cf/black-forest-labs/flux-1-schnell"] * 2  # unknown model: the chosen one
+    assert budget["neurons"] == 900.0
+    assert budget["per_model"]["@cf/black-forest-labs/flux-1-schnell"] == 400.0
+
+
+def test_default_model_is_klein_and_takes_multipart(world):
+    cfg = settings(world, cf_api=f"{world.url}/cf", content_dir="src/content/devocionales")
+    world.control = {"ocultos": [], "eliminados": {}, "sin_imagen": [{"id": "a", "titulo": "a", "puntos": []}]}
+    world.repo_files["src/content/devocionales/a.md"] = ARTICLE
+    done, _ = pipeline.illustrate(cfg, SECRETS, 1)
+    assert world.cf_models == ["@cf/black-forest-labs/flux-2-klein-4b"] and "no text" in world.cf_prompts[0]
+    assert len(done) == 1
+
+
+def test_style_samples_publish_previews_and_catalog(world):
+    import json as _json
+
+    from devocionales import estilos
+
+    cfg = settings(world, cf_api=f"{world.url}/cf")
+    budget = {"neurons": 0.0, "per_model": {}}
+    catalog = pipeline.style_samples(cfg, SECRETS, budget)
+    assert len(world.cf_prompts) == len(estilos.STYLES) + len(estilos.MODELS)
+    paths = [t["path"] for t in world.tree]
+    assert pipeline.CATALOG_PATH in paths and "public/devocionales/estilos/dibujo-acuarela.webp" in paths
+    saved = _json.loads(world.blobs[paths.index(pipeline.CATALOG_PATH)])
+    assert saved == catalog and all(m["medido"] and m["al_dia"] == 66 for m in catalog["modelos"])
+
+
 def test_illustrate_fails_when_the_web_sends_no_image_queue(world):
     cfg = settings(world)
     world.control = {"ocultos": [], "eliminados": {}}

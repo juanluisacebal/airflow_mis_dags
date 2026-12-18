@@ -1,13 +1,18 @@
 """Illustrations of the devotionals of Paz y Esperanza Albacete, a few at a time.
 
-Every hour at :30 it asks the web (control API) which published devotionals have no image, newest
-first, and draws `images_per_run` of them, at most `images_per_day` a day (Variable devocionales_config).
-Gemini writes a simple scene from the title and key points, Cloudflare Workers AI (FLUX.1 schnell) draws
-it as a flat comic, cropped to 4:5 for phones. Images and the image fields of the front matter (never
-the text) go to the web repo in one pull request. Removing an image in the web admin puts that
-devotional back in the queue; hidden devotionals are skipped. The daily count (UTC day, when the free
-Workers AI allowance resets) lives in the Variable devocionales_imagenes_state, so manual runs never go
-over the cap; a 429 / quota error stops the images until the next UTC day.
+Every hour at :30 it asks the web (control API) which published devotionals have no image (regenerate
+requests first, then newest) and draws `images_per_run` of them, at most `images_per_day` a day (Variable
+devocionales_config). Gemini writes a simple scene from the title and key points; Cloudflare Workers AI
+draws it with the drawing style and model chosen in the web admin (default: simple comic, FLUX.2 klein
+4B), cropped to 4:5 for phones. Images and the image fields of the front matter (never the text) go to
+the web repo in one pull request. Hidden devotionals are skipped.
+
+Budget: the free Workers AI allowance is 10,000 neurons a UTC day. The neurons used today and those
+measured per model live in the Variable devocionales_imagenes_state; the run stops when the next image
+would go over, and a 429 / quota error stops the images until the next UTC day.
+
+Manual runs: style_samples=true draws one sample per drawing style and per model for the admin (counted
+in the budget); sample_models compares models on one devotional without publishing anything.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ log = logging.getLogger(__name__)
     tags=["pazyesperanza", "devocionales"],
     default_args={"owner": "juanluisacebal", "retries": 0},
     doc_md=__doc__,
-    params={"sample_models": [], "sample_title": "", "sample_points": []},
+    params={"sample_models": [], "sample_title": "", "sample_points": [], "style_samples": False},
 )
 def devocionales_imagenes():
     @task(execution_timeout=timedelta(minutes=30))
@@ -49,23 +54,48 @@ def devocionales_imagenes():
                 "puntos": params.get("sample_points", []),
             }
             return pipeline.sample_images(cfg, secrets, list(models), fallback)
+        today = datetime.now(UTC).date().isoformat()  # Workers AI allowance resets at 00:00 UTC
+        state = Variable.get(IMAGES_STATE_VARIABLE, default={}, deserialize_json=True) or {}
+        if state.get("day") != today:  # neurons measured per model are kept across days
+            state = {
+                "day": today,
+                "count": 0,
+                "quota_out": False,
+                "neurons": 0.0,
+                "per_model": state.get("per_model", {}),
+            }
+        budget = {"neurons": state.get("neurons", 0.0), "per_model": state.get("per_model", {})}
+        if (params or {}).get("style_samples"):
+            # Manual run: one sample per drawing style and per model for the admin, counted in today's budget.
+            catalog = pipeline.style_samples(cfg, secrets, budget)
+            state.update(neurons=budget["neurons"], per_model=budget["per_model"])
+            Variable.set(IMAGES_STATE_VARIABLE, state, serialize_json=True)
+            return catalog
         if not cfg.images_enabled:
             log.info("images_enabled is false in devocionales_config: nothing to do")
             return []
         if not (secrets.cf_ai_token and secrets.github_token):
             log.warning("Missing Variable devocionales_cf_ai_token or devocionales_github_token")
             return []
-        today = datetime.now(UTC).date().isoformat()  # Workers AI allowance resets at 00:00 UTC
-        state = Variable.get(IMAGES_STATE_VARIABLE, default={}, deserialize_json=True) or {}
-        if state.get("day") != today:
-            state = {"day": today, "count": 0, "quota_out": False}
         if state.get("quota_out"):
             log.info("Workers AI quota used up today: no images until 00:00 UTC")
             return []
         left = max(0, min(cfg.images_per_run, cfg.images_per_day - state["count"]))
-        log.info("Images today: %d of %d; this run: %d", state["count"], cfg.images_per_day, left)
-        done, quota_out = pipeline.illustrate(cfg, secrets, left)
-        state.update(count=state["count"] + len(done), quota_out=quota_out)
+        log.info(
+            "Images today: %d of %d (%.0f of %d neurons); this run: up to %d",
+            state["count"],
+            cfg.images_per_day,
+            budget["neurons"],
+            cfg.image_daily_neurons,
+            left,
+        )
+        done, quota_out = pipeline.illustrate(cfg, secrets, left, budget)
+        state.update(
+            count=state["count"] + len(done),
+            quota_out=quota_out,
+            neurons=budget["neurons"],
+            per_model=budget["per_model"],
+        )
         Variable.set(IMAGES_STATE_VARIABLE, state, serialize_json=True)
         return done
 

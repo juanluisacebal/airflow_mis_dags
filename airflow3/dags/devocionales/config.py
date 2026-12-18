@@ -105,7 +105,11 @@ class Settings:
     images_per_run: int = 1
     images_per_day: int = 24
     cf_account_id: str = "c42d2799af380a0124477ac3cb8904f3"
-    image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    # Defaults when the web admin has not chosen (admin → Devocionales → «Estilo de las imágenes»).
+    image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
+    image_style: str = "comic"
+    # Free Workers AI neurons a day: the DAG stops when the next image would go over (images_per_day caps too).
+    image_daily_neurons: int = 10_000
     image_steps: int = 4
     cf_api: str = "https://api.cloudflare.com/client/v4"
     extra: dict = field(default_factory=dict)

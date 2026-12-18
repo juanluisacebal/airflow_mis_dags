@@ -67,15 +67,29 @@ def scene(title: str, points: list[str], base_url: str, model: str, api_key: str
 
 
 def draw(prompt: str, account_id: str, token: str, model: str, steps: int = 4, api: str = "") -> bytes:
-    """Image bytes (JPEG/PNG) from Cloudflare Workers AI."""
+    """Image bytes (JPEG/PNG) from Cloudflare Workers AI (see draw_measured for the neurons)."""
+    return draw_measured(prompt, account_id, token, model, steps, api)[0]
+
+
+def draw_measured(
+    prompt: str, account_id: str, token: str, model: str, steps: int = 4, api: str = ""
+) -> tuple[bytes, float | None]:
+    """(image bytes, neurons used if Workers AI reports them)."""
+    from devocionales import estilos
+
+    kind = estilos.MODELS.get(model, {}).get("kind") or ("multipart" if "flux-2" in model else "schnell")
     api = (api or "https://api.cloudflare.com/client/v4").rstrip("/")
     url = f"{api}/accounts/{account_id}/ai/run/{model}"
     auth = {"Authorization": f"Bearer {token}"}
     try:
-        if "flux-2" in model:
+        if kind == "multipart":
             # FLUX.2 models take multipart form fields and draw the 4:5 size natively (multiples of 16).
             form = {"prompt": (None, prompt[:2000]), "width": (None, "864"), "height": (None, "1080")}
             r = requests.post(url, headers=auth, files=form, timeout=(15, 180))
+        elif kind == "sized":  # Leonardo models: JSON with the size
+            r = requests.post(
+                url, headers=auth, json={"prompt": prompt[:2000], "width": 864, "height": 1080}, timeout=(15, 180)
+            )
         else:  # FLUX.1 schnell: JSON, always square (cropped to 4:5 afterwards)
             r = requests.post(url, headers=auth, json={"prompt": prompt[:2000], "steps": steps}, timeout=(15, 180))
     except (requests.ConnectionError, requests.Timeout) as exc:
@@ -86,14 +100,16 @@ def draw(prompt: str, account_id: str, token: str, model: str, steps: int = 4, a
     if r.status_code >= 400:
         raise RuntimeError(f"Workers AI {r.status_code}: {r.text[:300]}")
     if r.headers.get("content-type", "").startswith("image/"):
-        return r.content
+        return r.content, None
     data = r.json()
-    if usage := data.get("usage") or (data.get("result") or {}).get("usage"):
+    usage = data.get("usage") or (data.get("result") or {}).get("usage") or {}
+    if usage:
         log.info("Workers AI usage: %s", usage)
     img = (data.get("result") or {}).get("image")
     if not img:
         raise RuntimeError(f"Workers AI returned no image: {r.text[:200]}")
-    return base64.b64decode(img)
+    neurons = usage.get("neurons")
+    return base64.b64decode(img), float(neurons) if neurons is not None else None
 
 
 def to_webp(raw: bytes) -> tuple[bytes, bytes]:
