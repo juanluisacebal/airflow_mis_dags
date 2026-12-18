@@ -28,6 +28,10 @@ THUMB = (240, 300)
 class ImageUnavailable(Exception):
     """The image model cannot answer now (quota, outage): try again in the next run."""
 
+    def __init__(self, msg: str, quota: bool = False):
+        super().__init__(msg)
+        self.quota = quota  # daily allowance used up: no more images until 00:00 UTC
+
 
 SCENE_PROMPT = (
     "Vas a encargar una ilustración para un devocional cristiano titulado «{title}». Sus ideas clave:\n"
@@ -74,13 +78,17 @@ def draw(prompt: str, account_id: str, token: str, model: str, steps: int = 4, a
         )
     except (requests.ConnectionError, requests.Timeout) as exc:
         raise ImageUnavailable(f"Workers AI unreachable: {type(exc).__name__}") from exc
-    if r.status_code == 429 or r.status_code >= 500:
-        raise ImageUnavailable(f"Workers AI {r.status_code}: {r.text[:300]}")
+    if r.status_code == 429 or r.status_code >= 500 or "neuron" in r.text.lower() and r.status_code >= 400:
+        quota = r.status_code == 429 or "neuron" in r.text.lower()
+        raise ImageUnavailable(f"Workers AI {r.status_code}: {r.text[:300]}", quota=quota)
     if r.status_code >= 400:
         raise RuntimeError(f"Workers AI {r.status_code}: {r.text[:300]}")
     if r.headers.get("content-type", "").startswith("image/"):
         return r.content
-    img = (r.json().get("result") or {}).get("image")
+    data = r.json()
+    if usage := data.get("usage") or (data.get("result") or {}).get("usage"):
+        log.info("Workers AI usage: %s", usage)
+    img = (data.get("result") or {}).get("image")
     if not img:
         raise RuntimeError(f"Workers AI returned no image: {r.text[:200]}")
     return base64.b64decode(img)

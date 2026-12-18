@@ -27,4 +27,4 @@ def test_dagbag_has_no_import_errors():
     assert dag.max_active_runs == 1
 
     img = bag.get_dag("devocionales_imagenes")
-    assert img is not None and img.timetable.summary == "30 5 * * *"
+    assert img is not None and img.timetable.summary == "30 * * * *"

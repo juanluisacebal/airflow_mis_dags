@@ -286,25 +286,27 @@ def report_failure(ep: Episode, cfg: Settings, secrets: Secrets, error: str) -> 
         log.exception("Could not report the failure to the inbox")
 
 
-def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> list[dict]:
+def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> tuple[list[dict], bool]:
     """Draw up to `limit` images for published devotionals without one (newest first) and publish them in
-    one PR. Returns [{id, image, alt}]. Stops early (keeping what is done) if the image model is out."""
+    one PR, touching only the image fields of each article. Returns ([{id, image, alt}], quota_out): it stops
+    early, keeping what is done, if a model is unavailable; quota_out means no more images until 00:00 UTC."""
     from devocionales import imagenes
 
     if limit <= 0:
-        return []
+        return [], False
     control = web_control(cfg, secrets)
     if control is None:
         log.warning("Web control API unreachable: no images this run")
-        return []
+        return [], False
     queue = [d for d in control["sin_imagen"] if d.get("id") not in control["ocultos"]][:limit]
     log.info("%d devotionals without image; drawing %d", len(control["sin_imagen"]), len(queue))
     if not queue:
-        return []
+        return [], False
     gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
     llm = LLM(cfg, secrets)
     files: dict[str, bytes] = {}
     done: list[dict] = []
+    quota_out = False
     for d in queue:
         aid = d["id"]
         try:
@@ -318,7 +320,8 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> list[dict]:
                 cfg.cf_api,
             )
         except (ai.LLMUnavailable, imagenes.ImageUnavailable) as exc:
-            log.warning("Stopping for today at %s: %s", aid, str(exc)[:200])
+            quota_out = getattr(exc, "quota", False)
+            log.warning("Stopping at %s%s: %s", aid, " for today" if quota_out else "", str(exc)[:200])
             break
         main, thumb = imagenes.to_webp(raw)
         tag, at = imagenes.stamp()
@@ -337,7 +340,7 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> list[dict]:
         done.append({"id": aid, "image": img, "alt": sc["alt"], "scene": sc["scene"]})
         log.info("Image for %s: %s (%d KB)", aid, sc["alt"], len(main) // 1024)
     if not done:
-        return []
+        return [], quota_out
     title = f"Devocionales: {len(done)} ilustración{'es' if len(done) > 1 else ''}"
     body = "\n".join(
         [f"Ilustraciones generadas con `{cfg.image_model}` (Cloudflare Workers AI), 4:5 en WebP:", ""]
@@ -348,4 +351,4 @@ def illustrate(cfg: Settings, secrets: Secrets, limit: int) -> list[dict]:
     if cfg.auto_merge:
         gh.enable_auto_merge(pr)
     log.info("Images PR: %s", pr.get("html_url"))
-    return done
+    return done, quota_out

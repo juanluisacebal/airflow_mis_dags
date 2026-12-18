@@ -1,18 +1,19 @@
-"""Illustrations of the devotionals of Paz y Esperanza Albacete: at most a few images a day.
+"""Illustrations of the devotionals of Paz y Esperanza Albacete, a few at a time.
 
-Once a day it asks the web (control API) which published devotionals have no image, newest first, and
-draws up to `images_per_day` of them (Variable devocionales_config): Gemini writes a simple scene from the
-title and key points, Cloudflare Workers AI (FLUX.1 schnell) draws it as a flat comic, cropped to 4:5 for
-phones. Images and front matter go to the web repo in one pull request. Removing an image in the web admin
-puts that devotional back in the queue; hidden devotionals are skipped. The daily count lives in the
-Variable devocionales_imagenes_state, so manual runs never go over the cap.
+Every hour at :30 it asks the web (control API) which published devotionals have no image, newest
+first, and draws `images_per_run` of them, at most `images_per_day` a day (Variable devocionales_config).
+Gemini writes a simple scene from the title and key points, Cloudflare Workers AI (FLUX.1 schnell) draws
+it as a flat comic, cropped to 4:5 for phones. Images and the image fields of the front matter (never
+the text) go to the web repo in one pull request. Removing an image in the web admin puts that
+devotional back in the queue; hidden devotionals are skipped. The daily count (UTC day, when the free
+Workers AI allowance resets) lives in the Variable devocionales_imagenes_state, so manual runs never go
+over the cap; a 429 / quota error stops the images until the next UTC day.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta
 
 from airflow.sdk import Variable, dag, task
 from airflow.timetables.trigger import CronTriggerTimetable
@@ -22,12 +23,11 @@ from devocionales.config import IMAGES_STATE_VARIABLE
 from devocionales.variables import load_secrets, load_settings
 
 log = logging.getLogger(__name__)
-MADRID = ZoneInfo("Europe/Madrid")
 
 
 @dag(
     dag_id="devocionales_imagenes",
-    schedule=CronTriggerTimetable("30 5 * * *", timezone="Europe/Madrid"),
+    schedule=CronTriggerTimetable("30 * * * *", timezone="Europe/Madrid"),
     start_date=datetime(2026, 12, 1),
     catchup=False,
     max_active_runs=1,
@@ -46,13 +46,18 @@ def devocionales_imagenes():
         if not (secrets.cf_ai_token and secrets.github_token):
             log.warning("Missing Variable devocionales_cf_ai_token or devocionales_github_token")
             return []
-        today = datetime.now(MADRID).date().isoformat()
+        today = datetime.now(UTC).date().isoformat()  # Workers AI allowance resets at 00:00 UTC
         state = Variable.get(IMAGES_STATE_VARIABLE, default={}, deserialize_json=True) or {}
-        used = state.get("count", 0) if state.get("day") == today else 0
-        left = max(0, cfg.images_per_day - used)
-        log.info("Images today: %d of %d", used, cfg.images_per_day)
-        done = pipeline.illustrate(cfg, secrets, left)
-        Variable.set(IMAGES_STATE_VARIABLE, {"day": today, "count": used + len(done)}, serialize_json=True)
+        if state.get("day") != today:
+            state = {"day": today, "count": 0, "quota_out": False}
+        if state.get("quota_out"):
+            log.info("Workers AI quota used up today: no images until 00:00 UTC")
+            return []
+        left = max(0, min(cfg.images_per_run, cfg.images_per_day - state["count"]))
+        log.info("Images today: %d of %d; this run: %d", state["count"], cfg.images_per_day, left)
+        done, quota_out = pipeline.illustrate(cfg, secrets, left)
+        state.update(count=state["count"] + len(done), quota_out=quota_out)
+        Variable.set(IMAGES_STATE_VARIABLE, state, serialize_json=True)
         return done
 
     illustrate()

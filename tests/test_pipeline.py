@@ -238,7 +238,8 @@ def test_illustrate_draws_newest_without_image_in_one_pr(world):
     }
     for i in "abcd":
         world.repo_files[f"src/content/devocionales/{i}.md"] = ARTICLE
-    done = pipeline.illustrate(cfg, SECRETS, 3)
+    done, quota_out = pipeline.illustrate(cfg, SECRETS, 3)
+    assert not quota_out
     assert [d["id"] for d in done] == ["a", "b", "c"]  # hidden skipped, capped at 3
     assert len(world.cf_prompts) == 3 and "no text" in world.cf_prompts[0]
     paths = [t["path"] for t in world.tree]
@@ -257,6 +258,6 @@ def test_illustrate_stops_when_workers_ai_is_out(world):
     cfg = settings(world, cf_api=f"{world.url}/cf")
     world.control = {"ocultos": [], "eliminados": {}, "sin_imagen": [{"id": "a", "titulo": "a", "puntos": []}]}
     world.cf_status = 429
-    assert pipeline.illustrate(cfg, SECRETS, 3) == []
+    assert pipeline.illustrate(cfg, SECRETS, 3) == ([], True)
     assert world.prs == []
-    assert pipeline.illustrate(cfg, SECRETS, 0) == []
+    assert pipeline.illustrate(cfg, SECRETS, 0) == ([], False)
