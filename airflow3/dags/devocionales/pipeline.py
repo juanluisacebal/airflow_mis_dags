@@ -228,7 +228,21 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
                     except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                         log.warning("Summary review failed, keeping the summary: %s", exc)
                 points = meta["points"]
-                problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
+                if weak := ai.weak_points(points, text, cfg.points_overlap_min):
+                    try:  # one rewrite of the weak points with the preacher's own words
+                        fixed = llm(ai.fix_points, [points[i] for i in weak], text)
+                        for i, p in zip(weak, fixed, strict=True):
+                            points[i] = p
+                    except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
+                        log.warning("Rewrite of weak points failed: %s", exc)
+                    still = set(ai.weak_points([p or "x" for p in points], text, cfg.points_overlap_min))
+                    kept = [p for i, p in enumerate(points) if p and i not in still]
+                    log.info("Weak points: %d rewritten, %d dropped", len(weak), len(points) - len(kept))
+                    if len(kept) >= cfg.min_points_kept:
+                        points = kept
+                problems += ai.check_summary(
+                    points, text, min(cfg.min_points, cfg.min_points_kept), cfg.max_points, cfg.points_overlap_min
+                )
             except ai.LLMUnavailable:
                 if inbox:
                     inbox.report(ep.inbox_id, "pendiente", nota="Resumen pospuesto: el LLM no responde ahora")

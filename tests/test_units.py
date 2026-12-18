@@ -206,3 +206,11 @@ def test_metadata_drops_point_repeating_the_summary():
     meta = ai._metadata(data, "Isaías")
     assert meta["summary"].startswith("Isaías reconoció")
     assert meta["points"] == ["Dios limpia al que se humilla"]
+
+
+def test_stemmed_overlap():
+    from devocionales import ai
+
+    tw = set(ai._words("Hay que perseverar y reconocer que estábamos perdidos"))
+    assert ai.point_support("La perseverancia nos hace reconocerlo", tw) == 1.0
+    assert ai.point_support("La santificación progresiva", tw) == 0.0

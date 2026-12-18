@@ -281,3 +281,15 @@ def test_regenerate_requests_go_before_the_backlog(world, monkeypatch):
     cfg = settings(world, rss_url="https://feed/rss", max_episodes_per_run=2, inbox_url="")
     keys = [e.key for e in pipeline.discover(cfg, SECRETS, {}, first={"rss:1"})]
     assert keys == ["rss:1", "rss:3"]
+
+
+def test_weak_points_are_rewritten_or_dropped(world):
+    cfg = settings(world)
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    pipeline.cached_transcription(ep, cfg, sources.Inbox(cfg.inbox_url, SECRETS.inbox_token), None)
+    good = world.default_points()
+    world.llm_points = good + ["Punto inventado sobre astronautas marcianos", "Otro sobre cohetes lunares"]
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert "fix" in world.llm_prompts
+    assert entry["status"] == "auto-merge", entry["problems"]
+    assert not any("marcianos" in md for md in world.files.values())

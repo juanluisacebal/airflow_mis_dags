@@ -55,7 +55,12 @@ class Settings:
     min_transcript_words: int = 150
     min_points: int = 5
     max_points: int = 8
-    min_point_support: float = 0.6
+    min_point_support: float = 0.6  # old name, kept for Variables that still have it; see points_overlap_min
+    # Share of a key point's words (stemmed) that must come from the transcript. Points below it get one
+    # rewrite with the preacher's words; those still below are dropped. Held for review only if fewer than
+    # min_points_kept remain.
+    points_overlap_min: float = 0.7
+    min_points_kept: int = 3
     max_episodes_per_run: int = 3
     # Gemini calls per episode: transcript correction, summary and self-review. Pause between them
     # (free tier: few requests per minute).
