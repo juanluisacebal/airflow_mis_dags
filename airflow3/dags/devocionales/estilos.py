@@ -2,7 +2,7 @@
 
 The admin chooses a drawing style and a model («calidad»); the images DAG reads the choice from the web
 control API. Labels are in Spanish because they are shown in the admin (they reach it through
-src/data/estilos-imagen.json in the web repo, written by the samples run of the images DAG).
+src/lib/estilos-imagen.json in the web repo, written by the samples run of the images DAG).
 """
 
 from __future__ import annotations

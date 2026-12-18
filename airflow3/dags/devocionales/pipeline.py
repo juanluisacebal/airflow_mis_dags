@@ -451,7 +451,7 @@ SAMPLE_SCENE = (
     "A shepherd walking with his sheep along a path on a green hillside at sunrise, a small village in the distance."
 )
 SAMPLES_DIR = "public/devocionales/estilos"
-CATALOG_PATH = "src/data/estilos-imagen.json"
+CATALOG_PATH = "src/lib/estilos-imagen.json"
 
 
 def style_samples(cfg: Settings, secrets: Secrets, budget: dict) -> dict:
