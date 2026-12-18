@@ -46,6 +46,7 @@ def devocionales_imagenes():
     @task(execution_timeout=timedelta(minutes=30))
     def illustrate(params=None) -> list[dict] | dict:
         cfg, secrets = load_settings(), load_secrets()
+        pipeline.apply_web_settings(cfg, pipeline.web_control(cfg, secrets))
         if models := (params or {}).get("sample_models"):
             # Manual run to compare image models: nothing is published and the daily count is not touched.
             fallback = {
@@ -97,6 +98,17 @@ def devocionales_imagenes():
             per_model=budget["per_model"],
         )
         Variable.set(IMAGES_STATE_VARIABLE, state, serialize_json=True)
+        pipeline.report_status(
+            cfg,
+            secrets,
+            "imagenes",
+            {
+                **{k: state.get(k) for k in ("day", "count", "neurons", "quota_out", "per_model")},
+                "neuronas_al_dia": cfg.image_daily_neurons,
+                "tope_dia": cfg.images_per_day,
+                "hechas": [{"id": d["id"], "estilo": d.get("style"), "modelo": d.get("model")} for d in done],
+            },
+        )
         return done
 
     illustrate()

@@ -55,6 +55,7 @@ def devocionales_pipeline():
         # Hidden/deleted devotionals from the web admin. If the web cannot be read, nothing already
         # published is regenerated (a hidden one must never come back).
         control = pipeline.web_control(cfg, secrets)
+        pipeline.apply_web_settings(cfg, control)
 
         def redo(k: str, v: dict) -> bool:
             if not (k.startswith("rss:") and v.get("pr") and control is not None):
@@ -92,6 +93,7 @@ def devocionales_pipeline():
     def process(episode: dict) -> dict:
         ep = Episode.from_dict(episode)
         cfg, secrets = load_settings(), load_secrets()
+        pipeline.apply_web_settings(cfg, pipeline.web_control(cfg, secrets))
         log.info("Processing %s (%s, %s)", ep.title, ep.source, ep.date)
         try:
             entry = pipeline.process(ep, cfg, secrets)
@@ -112,7 +114,32 @@ def devocionales_pipeline():
         save_entry(ep.key, entry)
         return {"key": ep.key, "status": entry["status"], "pr": entry["pr"]}
 
-    process.expand(episode=discover())
+    @task(trigger_rule="all_done")
+    def report(results=None) -> None:
+        """Status for the «Zona técnica» of the web admin: this run, what waits for review or failed, and the
+        Gemini models out of quota."""
+        cfg, secrets = load_settings(), load_secrets()
+        state = load_state()
+        keep = ("status", "title", "pr", "error", "attempts")
+        pending = [
+            {"key": k, **{f: v.get(f) for f in keep if v.get(f)}}
+            for k, v in state.items()
+            if v.get("status") in {"review", "failed", "deferred"}
+        ]
+        try:  # failed or skipped episodes leave no result
+            done = [r for r in (results or []) if isinstance(r, dict)]
+        except Exception:
+            done = []
+        for r in done:
+            r["title"] = state.get(r.get("key", ""), {}).get("title", "")
+        pipeline.report_status(
+            cfg,
+            secrets,
+            "pipeline",
+            {"pasada": done, "pendientes": pending[:30], "gemini_agotados": pipeline.exhausted_until()},
+        )
+
+    report(process.expand(episode=discover()))
 
 
 devocionales_pipeline()
