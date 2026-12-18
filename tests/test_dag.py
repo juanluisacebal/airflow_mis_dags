@@ -22,6 +22,6 @@ def test_dagbag_has_no_import_errors():
     dag = bag.get_dag("devocionales_pipeline")
     assert dag is not None
     assert {t.task_id for t in dag.tasks} == {"discover", "process"}
-    assert dag.timetable.summary == "0 7,19 * * *"
+    assert dag.timetable.summary == "0 * * * *"
     assert str(dag.timetable._timezone.name) == "Europe/Madrid"
     assert dag.max_active_runs == 1
