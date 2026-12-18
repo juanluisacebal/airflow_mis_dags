@@ -10,6 +10,8 @@ from pathlib import Path
 
 import requests
 
+from devocionales import biblia
+
 log = logging.getLogger(__name__)
 
 UNCLEAR = "[no claro]"
@@ -38,12 +40,16 @@ def transcribe(audio: Path, transcriber_url: str, language: str = "es") -> dict:
     return r.json()
 
 
-def _parse_points(content: str) -> list[str]:
+def _parse_json(content: str):
     content = content.strip()
     fenced = re.search(r"```(?:json)?\s*(.*?)```", content, re.S)
     if fenced:
         content = fenced.group(1)
-    data = json.loads(content)
+    return json.loads(content)
+
+
+def _parse_points(content: str) -> list[str]:
+    data = _parse_json(content)
     points = data.get("puntos") if isinstance(data, dict) else data
     if not isinstance(points, list):
         raise ValueError("LLM answer has no 'puntos' list")
@@ -57,10 +63,21 @@ class LLMUnavailable(Exception):
 def summarize(
     transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
 ) -> list[str]:
+    """Key points only (kept for callers that do not need the metadata)."""
+    return summarize_full(transcript, title, base_url, model, api_key, n_min, n_max)["points"]
+
+
+def summarize_full(
+    transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
+) -> dict:
+    """{"points", "books", "topics"}: books and topics are validated against fixed lists."""
     prompt = (
         f"Título del devocional: {title}\n\n"
-        f"Escribe entre {n_min} y {n_max} puntos clave de este devocional. "
-        'Responde solo con JSON de la forma {"puntos": ["...", "..."]}.\n\n'
+        f"1. Escribe entre {n_min} y {n_max} puntos clave de este devocional (frases breves).\n"
+        "2. Lista los libros de la Biblia que se citan o leen en la transcripción, con su nombre en español "
+        "(por ejemplo «Isaías», «1 Corintios»). Solo los que se nombran; si no se nombra ninguno, lista vacía.\n"
+        f"3. Elige de 1 a 4 temas de esta lista, solo de esta lista: {', '.join(biblia.TOPICS)}.\n"
+        'Responde solo con JSON de la forma {"puntos": ["..."], "libros": ["..."], "temas": ["..."]}.\n\n'
         f"Transcripción:\n{transcript}"
     )
     try:
@@ -83,7 +100,13 @@ def summarize(
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.
         raise RuntimeError(f"LLM {r.status_code}: {r.text[:300]}")
-    return _parse_points(r.json()["choices"][0]["message"]["content"])
+    content = r.json()["choices"][0]["message"]["content"]
+    data = _parse_json(content)
+    return {
+        "points": _parse_points(content),
+        "books": biblia.books_in(data.get("libros") or [] if isinstance(data, dict) else [], transcript),
+        "topics": biblia.topics_in(data.get("temas") or [] if isinstance(data, dict) else []),
+    }
 
 
 # --- simple grounding check -------------------------------------------------------------------------

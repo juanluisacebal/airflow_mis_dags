@@ -11,6 +11,7 @@ import unicodedata
 
 import requests
 
+from devocionales import biblia
 from devocionales.sources import Episode
 
 log = logging.getLogger(__name__)
@@ -55,28 +56,43 @@ def _yaml_str(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)  # a JSON string is a valid YAML double-quoted scalar
 
 
-def render_markdown(ep: Episode, points: list[str], transcription: dict) -> str:
-    """Article in the format of src/content/devocionales of the web (Astro content collection)."""
-    esc = md_text  # transcript and summary are plain text: no HTML/Markdown injection
-    lines = [
-        "---",
-        f"title: {_yaml_str(ep.title)}",
-        f"date: {ep.date}",
-    ]
+def display_title(title: str, suffix: str = "") -> str:
+    return biblia.clean_title(title, suffix)
+
+
+def _yaml_list(xs: list[str]) -> str:
+    return "[" + ", ".join(_yaml_str(x) for x in xs) + "]"
+
+
+def render_markdown(
+    ep: Episode,
+    points: list[str],
+    transcription: dict,
+    books: list[str] | None = None,
+    topics: list[str] | None = None,
+    suffix: str = "",
+) -> str:
+    """Article in the format of src/content/devocionales of the web (Astro content collection).
+
+    Title, points, books and topics go in the front matter (the web renders them and lets an admin
+    override them); the body only holds the transcript.
+    """
+    esc = md_text  # transcript is plain text: no HTML/Markdown injection
+    title = display_title(ep.title, suffix)
+    lines = ["---", f"title: {_yaml_str(title)}", f"date: {ep.date}"]
+    if (n := biblia.episode_number(ep.title)) is not None:
+        lines.append(f"episode: {n}")
     if ep.spotify_url:
         lines.append(f"spotify: {_yaml_str(ep.spotify_url)}")
     lines += [
         f"source: {ep.source}",
-        f"description: {_yaml_str(points[0] if points else ep.title)}",
+        f"description: {_yaml_str(points[0] if points else title)}",
+        f"points: {_yaml_list(points)}",
+        f"books: {_yaml_list(books or [])}",
+        f"topics: {_yaml_list(topics or [])}",
         "---",
         "",
-        "## Puntos clave",
-        "",
     ]
-    lines += [f"- {esc(p)}" for p in points] or ["- (sin resumen)"]
-    lines.append("")
-    if ep.spotify_url:
-        lines += [f"[Escúchalo en Spotify]({ep.spotify_url})", ""]
     lines += ["<details>", "<summary>Transcripción completa</summary>", ""]
     lines += [f"{esc(p)}\n" for p in paragraphs(transcription.get("segments") or [], transcription.get("text", ""))]
     lines += [

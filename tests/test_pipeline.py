@@ -60,7 +60,7 @@ def test_full_run_publishes_with_auto_merge(world):
     [(path, md)] = world.files.items()
     assert path.startswith("src/content/devocionales/2026-12-18-la-paz-de-dios") and path.endswith(".md")
     assert md.startswith('---\ntitle: "La paz de Dios"\ndate: 2026-12-18\n')
-    assert "## Puntos clave" in md and "<summary>Transcripción completa</summary>" in md
+    assert "\npoints: [" in md and "<summary>Transcripción completa</summary>" in md
     assert [r["estado"] for r in world.inbox_reports] == ["procesando", "publicado"]
     assert world.inbox_reports[-1]["pr_url"] == entry["pr"]
 

@@ -80,7 +80,13 @@ def devocionales_pipeline():
             log.warning("Missing secret Variables (set them on the server): %s", ", ".join(missing))
         state = load_state()
         retry = {"failed", "deferred"}
-        done = {k: v for k, v in state.items() if v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS}
+        done = {
+            k: v
+            for k, v in state.items()
+            if (v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS)
+            # Published RSS articles made with older metadata are regenerated (inbox audio is gone by then).
+            and not (k.startswith("rss:") and v.get("pr") and v.get("metadata_version", 1) < cfg.metadata_version)
+        }
         return [e.to_dict() for e in pipeline.discover(cfg, secrets, done)]
 
     # One episode at a time: transcription takes most of the CPU of the server.

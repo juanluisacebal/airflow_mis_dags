@@ -50,6 +50,12 @@ class Settings:
     # RSS items older than this date (YYYY-MM-DD) are ignored, so enabling the feed does not
     # republish the whole back catalogue at once. Empty = no limit.
     rss_since: str = ""
+    # Removed from RSS titles («107- X. Un principio aplicable para hoy por el pastor Emilio Parra.» -> «X»);
+    # the episode number goes to its own field.
+    title_suffix_pattern: str = r"[.\s]*[\"“”]?Un principio aplicable para hoy.*$"
+    # Bump to regenerate the article of already published RSS episodes (title, points, books, topics).
+    # Edits made by hand in the admin of the web are kept: they live in the web database, not in the Markdown.
+    metadata_version: int = 2
     extra: dict = field(default_factory=dict)
 
     @classmethod
