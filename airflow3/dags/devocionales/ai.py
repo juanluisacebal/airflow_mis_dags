@@ -58,18 +58,29 @@ class LLMUnavailable(Exception):
         self.daily_quota = daily_quota
 
 
+def _chat_body(prompt: str, model: str, temperature: float) -> dict:
+    if "gemma" in model:
+        # Gemma on the Gemini API takes neither system instructions nor JSON mode: both go in the prompt.
+        return {
+            "model": model,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": f"{SYSTEM_PROMPT}\n\n{prompt}"}],
+        }
+    return {
+        "model": model,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+    }
+
+
 def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature: float = 0.2):
     """One chat completion asking for JSON. Raises LLMUnavailable when the LLM cannot answer now."""
     try:
         r = requests.post(
             f"{base_url.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "temperature": temperature,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-            },
+            json=_chat_body(prompt, model, temperature),
             timeout=(15, 300),
         )
     except (requests.ConnectionError, requests.Timeout) as exc:
@@ -77,7 +88,8 @@ def chat_json(prompt: str, base_url: str, model: str, api_key: str, temperature:
     if r.status_code in (404, 429) or r.status_code >= 500:
         # 404: the model was retired (Gemini renames them often); the next fallback model is tried.
         # Free tier quota or a Gemini outage: not the episode's fault.
-        daily = r.status_code == 429 and "perday" in r.text.lower()
+        # A missing model counts as out for the day too, so later runs do not ask for it again.
+        daily = r.status_code == 404 or (r.status_code == 429 and "perday" in r.text.lower())
         raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}", daily_quota=daily)
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.

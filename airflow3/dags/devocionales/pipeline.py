@@ -64,9 +64,9 @@ class LLM:
     Once a model fails, the next calls of the same episode go straight to the one that answered.
     """
 
-    def __init__(self, cfg: Settings, secrets: Secrets):
+    def __init__(self, cfg: Settings, secrets: Secrets, models: list[str] | None = None):
         self.cfg, self.key = cfg, secrets.llm_api_key
-        chain = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
+        chain = list(dict.fromkeys(m for m in (models or [cfg.llm_model, *cfg.llm_fallback_models]) if m))
         out = exhausted_models()
         # Models out of daily quota are skipped until it resets, so hourly runs do not hit them again.
         self.models = [m for m in chain if m not in out] or chain[-1:]
@@ -81,6 +81,8 @@ class LLM:
         self.calls += 1
         while True:
             model = self.models[self.i]
+            if "gemma" in model and self.calls > 1 and self.cfg.llm_pause_gemma_s > self.cfg.llm_pause_s:
+                time.sleep(self.cfg.llm_pause_gemma_s - self.cfg.llm_pause_s)  # 16K tokens/minute
             try:
                 out = fn(*args, base_url=self.cfg.llm_base_url, model=model, api_key=self.key, **kw)
                 if self.i:
@@ -212,11 +214,12 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     if not problems:
         if secrets.llm_api_key:
             llm = LLM(cfg, secrets)
+            fix_llm = LLM(cfg, secrets, cfg.llm_correct_models)
             try:
                 # 1. Fix misheard words only (guarded in ai.correction_ok); 2. summary; 3. self-review.
                 if cfg.correct_transcript:
                     try:
-                        text, changes = llm(ai.correct_transcript, text, ep.title)
+                        text, changes = fix_llm(ai.correct_transcript, text, ep.title)
                     except (requests.RequestException, RuntimeError, ValueError, KeyError) as exc:
                         log.warning("Transcript correction failed, keeping the Whisper text: %s", exc)
                 meta = llm(ai.summarize_full, text, ep.title, n_min=cfg.min_points, n_max=cfg.max_points)

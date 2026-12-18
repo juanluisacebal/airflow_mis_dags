@@ -214,3 +214,11 @@ def test_stemmed_overlap():
     tw = set(ai._words("Hay que perseverar y reconocer que estábamos perdidos"))
     assert ai.point_support("La perseverancia nos hace reconocerlo", tw) == 1.0
     assert ai.point_support("La santificación progresiva", tw) == 0.0
+
+
+def test_gemma_gets_no_system_prompt_nor_json_mode():
+    from devocionales import ai
+
+    body = ai._chat_body("hola", "gemma-4-31b-it", 0)
+    assert [m["role"] for m in body["messages"]] == ["user"] and "response_format" not in body
+    assert ai._chat_body("hola", "gemini-flash-latest", 0)["response_format"] == {"type": "json_object"}
