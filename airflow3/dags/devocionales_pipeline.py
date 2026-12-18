@@ -1,8 +1,8 @@
 """Devotionals of Paz y Esperanza Albacete: new episode -> transcript -> key points -> article PR on the web.
 
 Twice a day (07:00 and 19:00 Europe/Madrid) it looks for new episodes in:
-  - the RSS feed of the show on Spotify for Creators (Variable devocionales_config.rss_url; until it is
-    enabled the run just logs that there is no feed), and
+  - the RSS feed of the show on Spotify for Creators (Variable devocionales_config.rss_url; if it is
+    empty the run just logs that there is no feed), and
   - the inbox of admin.pazyesperanzaalbacete.es («Subir devocional»).
 Each new episode is transcribed by the `transcriber` service of this stack (faster-whisper medium),
 summarized in 5-8 key points by Gemini Flash and published as a Markdown article through a pull request
@@ -22,6 +22,7 @@ from airflow.sdk import Variable, dag, task
 from airflow.timetables.trigger import CronTriggerTimetable
 
 from devocionales import pipeline
+from devocionales.ai import LLMUnavailable
 from devocionales.config import CONFIG_VARIABLE, SECRET_VARIABLES, STATE_VARIABLE, Secrets, Settings
 from devocionales.sources import Episode
 
@@ -36,6 +37,13 @@ def load_settings() -> Settings:
         # First run: create the Variable with the defaults so it can be edited in the UI.
         Variable.set(CONFIG_VARIABLE, cfg.to_dict(), serialize_json=True)
         log.info("Created Variable %s with the default settings", CONFIG_VARIABLE)
+    elif "rss_url" not in cfg.extra.get("_filled", []):
+        # The Variable was created while the RSS was not known yet: take the feed once from the code
+        # defaults. "_filled" records it, so emptying rss_url later in the UI really disables the RSS.
+        filled = cfg.fill_unset(("rss_url",))
+        cfg.extra["_filled"] = sorted(set(cfg.extra.get("_filled", [])) | {"rss_url"})
+        Variable.set(CONFIG_VARIABLE, cfg.to_dict(), serialize_json=True)
+        log.info("Variable %s updated from code defaults: %s", CONFIG_VARIABLE, filled or "nothing to fill")
     return cfg
 
 
@@ -71,7 +79,8 @@ def devocionales_pipeline():
         if missing := secrets.missing():
             log.warning("Missing secret Variables (set them on the server): %s", ", ".join(missing))
         state = load_state()
-        done = {k: v for k, v in state.items() if v.get("status") != "failed" or v.get("attempts", 0) >= MAX_ATTEMPTS}
+        retry = {"failed", "deferred"}
+        done = {k: v for k, v in state.items() if v.get("status") not in retry or v.get("attempts", 0) >= MAX_ATTEMPTS}
         return [e.to_dict() for e in pipeline.discover(cfg, secrets, done)]
 
     # One episode at a time: transcription takes most of the CPU of the server.
@@ -82,6 +91,12 @@ def devocionales_pipeline():
         log.info("Processing %s (%s, %s)", ep.title, ep.source, ep.date)
         try:
             entry = pipeline.process(ep, cfg, secrets)
+        except LLMUnavailable as exc:
+            # Rate limit / outage of the LLM: not counted as an attempt, retried in the next run.
+            prev = load_state().get(ep.key, {})
+            save_entry(ep.key, {**prev, "status": "deferred", "title": ep.title, "error": str(exc)[:300]})
+            log.warning("Summary deferred to the next run for %s: %s", ep.key, exc)
+            return {"key": ep.key, "status": "deferred", "pr": ""}
         except Exception as exc:
             prev = load_state().get(ep.key, {})
             attempts = prev.get("attempts", 0) + 1

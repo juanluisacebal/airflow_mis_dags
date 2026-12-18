@@ -23,8 +23,9 @@ SECRET_VARIABLES = {
 
 @dataclass
 class Settings:
-    # Spotify for Creators RSS of the show. Empty until it is enabled: the DAG then only reads the inbox.
-    rss_url: str = ""
+    # Spotify for Creators RSS of «Un principio aplicable para hoy» (Pastor Emilio Parra).
+    # Empty = no RSS: the DAG then only reads the inbox.
+    rss_url: str = "https://anchor.fm/s/10eb9ea10/podcast/rss"
     # Audio uploaded from admin.pazyesperanzaalbacete.es («Subir devocional»).
     inbox_url: str = "https://pazyesperanzaalbacete.es/api/devocionales/buzon"
     transcriber_url: str = "http://transcriber:9000"
@@ -55,6 +56,16 @@ class Settings:
         known = {f.name for f in fields(cls)} - {"extra"}
         kwargs = {k: data.pop(k) for k in list(data) if k in known}
         return cls(**kwargs, extra=data)
+
+    def fill_unset(self, keys: tuple[str, ...]) -> list[str]:
+        """Give empty `keys` their code default (for Variables created before a default existed)."""
+        defaults = Settings()
+        filled = []
+        for k in keys:
+            if getattr(self, k) in ("", None) and getattr(defaults, k):
+                setattr(self, k, getattr(defaults, k))
+                filled.append(k)
+        return filled
 
     def to_dict(self) -> dict:
         out = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "extra"}

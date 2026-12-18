@@ -50,6 +50,10 @@ def _parse_points(content: str) -> list[str]:
     return [re.sub(r"\s+", " ", str(p)).strip(" -•\t") for p in points if str(p).strip()]
 
 
+class LLMUnavailable(Exception):
+    """The LLM cannot answer now (rate limit, server error, network): try again in a later run."""
+
+
 def summarize(
     transcript: str, title: str, base_url: str, model: str, api_key: str, n_min: int = 5, n_max: int = 8
 ) -> list[str]:
@@ -59,17 +63,23 @@ def summarize(
         'Responde solo con JSON de la forma {"puntos": ["...", "..."]}.\n\n'
         f"Transcripción:\n{transcript}"
     )
-    r = requests.post(
-        f"{base_url.rstrip('/')}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "model": model,
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"},
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-        },
-        timeout=(15, 300),
-    )
+    try:
+        r = requests.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            },
+            timeout=(15, 300),
+        )
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        raise LLMUnavailable(f"LLM unreachable: {type(exc).__name__}") from exc
+    if r.status_code == 429 or r.status_code >= 500:
+        # Free tier quota or a Gemini outage: not the episode's fault.
+        raise LLMUnavailable(f"LLM {r.status_code}: {r.text[:300]}")
     if r.status_code >= 400:
         # The body never contains the key; keep it short anyway.
         raise RuntimeError(f"LLM {r.status_code}: {r.text[:300]}")

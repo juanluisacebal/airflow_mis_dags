@@ -105,3 +105,11 @@ def test_parse_points_accepts_fenced_json():
     assert ai._parse_points('["a", "b"]') == ["a", "b"]
     with pytest.raises(ValueError):
         ai._parse_points('{"otra": 1}')
+
+
+def test_fill_unset_takes_rss_from_defaults():
+    cfg = Settings.from_dict({"rss_url": "", "llm_model": "x"})
+    assert cfg.fill_unset(("rss_url",)) == ["rss_url"]
+    assert cfg.rss_url.startswith("https://anchor.fm/") and cfg.llm_model == "x"
+    kept = Settings.from_dict({"rss_url": "https://other/rss"})
+    assert kept.fill_unset(("rss_url",)) == [] and kept.rss_url == "https://other/rss"
