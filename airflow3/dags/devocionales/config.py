@@ -33,6 +33,8 @@ class Settings:
     # Gemini through its OpenAI-compatible endpoint.
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = "gemini-flash-latest"
+    # Tried in order when llm_model is overloaded or rate limited (503/429).
+    llm_fallback_models: list = field(default_factory=lambda: ["gemini-2.5-flash", "gemini-flash-lite-latest"])
     github_api: str = "https://api.github.com"
     github_repo: str = "juanluisacebal/es.pazyesperanzaalbacete"
     github_base: str = "main"

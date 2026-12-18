@@ -119,3 +119,12 @@ def test_discover_puts_inbox_first_and_newest_rss_first(world, monkeypatch):
     monkeypatch.setattr(sources, "fetch_rss", lambda url, since="": rss)
     cfg = settings(world, rss_url="https://feed/rss", max_episodes_per_run=3)
     assert [e.key for e in pipeline.discover(cfg, SECRETS, {})] == ["inbox:abc123", "rss:3", "rss:2"]
+
+
+def test_overloaded_model_falls_back(world):
+    cfg = settings(world, llm_model="main", llm_fallback_models=["backup-1", "backup-2"])
+    [ep] = pipeline.discover(cfg, SECRETS, {})
+    world.llm_status, world.llm_ok_models = 503, {"backup-2"}
+    entry = pipeline.process(ep, cfg, SECRETS)
+    assert world.llm_models == ["main", "backup-1", "backup-2"]
+    assert entry["status"] == "auto-merge", entry["problems"]
