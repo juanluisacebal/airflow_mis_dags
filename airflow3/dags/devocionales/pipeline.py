@@ -48,22 +48,22 @@ def discover(cfg: Settings, secrets: Secrets, processed: dict) -> list[Episode]:
 
 def article_path(cfg: Settings, ep: Episode) -> tuple[str, str]:
     """(file path in the web repo, branch name). Stable for a given episode, so reruns reuse them."""
-    slug = publish.slugify(ep.title)
+    slug = publish.slugify(publish.display_title(ep.title, cfg.title_suffix_pattern))
     tag = hashlib.sha1(ep.key.encode()).hexdigest()[:8]
     return f"{cfg.content_dir}/{ep.date}-{slug}.md", f"devocional/{ep.date}-{tag}"
 
 
-def summarize_with_fallback(text: str, title: str, cfg: Settings, secrets: Secrets) -> list[str]:
+def summarize_with_fallback(text: str, title: str, cfg: Settings, secrets: Secrets) -> dict:
     """Key points from llm_model, falling back to llm_fallback_models while the LLM is unavailable."""
     models = [cfg.llm_model, *[m for m in cfg.llm_fallback_models if m and m != cfg.llm_model]]
     for i, model in enumerate(models):
         try:
-            points = ai.summarize(
+            summary = ai.summarize_full(
                 text, title, cfg.llm_base_url, model, secrets.llm_api_key, cfg.min_points, cfg.max_points
             )
             if i:
                 log.info("Summary made with fallback model %s", model)
-            return points
+            return summary
         except ai.LLMUnavailable as exc:
             log.warning("Model %s unavailable: %s", model, str(exc)[:120])
             if i == len(models) - 1:
@@ -106,10 +106,12 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
 
     problems = ai.check_transcript(text, cfg.min_transcript_words)
     points: list[str] = []
+    meta: dict = {"books": [], "topics": []}
     if not problems:
         if secrets.llm_api_key:
             try:
-                points = summarize_with_fallback(text, ep.title, cfg, secrets)
+                summary = summarize_with_fallback(text, ep.title, cfg, secrets)
+                points, meta = summary["points"], summary
                 problems += ai.check_summary(points, text, cfg.min_points, cfg.max_points, cfg.min_point_support)
             except ai.LLMUnavailable:
                 if inbox:
@@ -127,8 +129,10 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         branch,
         cfg.github_base,
         path,
-        publish.render_markdown(ep, points, transcription),
-        ep.title,
+        publish.render_markdown(
+            ep, points, transcription, books=meta["books"], topics=meta["topics"], suffix=cfg.title_suffix_pattern
+        ),
+        publish.display_title(ep.title, cfg.title_suffix_pattern),
         publish.pr_body(ep, transcription, problems),
     )
     if problems or not cfg.auto_merge:
@@ -146,6 +150,7 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         "title": ep.title,
         "date": ep.date,
         "problems": problems,
+        "metadata_version": cfg.metadata_version,
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 

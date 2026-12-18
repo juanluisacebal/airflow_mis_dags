@@ -140,7 +140,9 @@ def world(tmp_path):
                 if w.llm_status != 200 and model not in w.llm_ok_models:
                     return self._send(w.llm_status, {"error": {"message": "quota exceeded"}})
                 points = w.llm_points if w.llm_points is not None else w.default_points()
-                content = json.dumps({"puntos": points}, ensure_ascii=False)
+                content = json.dumps(
+                    {"puntos": points, "libros": ["Juan"], "temas": ["paz", "nada"]}, ensure_ascii=False
+                )
                 return self._send(200, {"choices": [{"message": {"content": content}}]})
             if u.path.endswith("/git/refs"):
                 return self._send(201, {})

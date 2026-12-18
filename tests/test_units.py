@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from devocionales import ai, publish, sources
+from devocionales import ai, biblia, publish, sources
 from devocionales.config import Settings
 from devocionales.sources import Episode
 
@@ -62,17 +62,21 @@ def test_md_text_neutralizes_markup():
 
 def test_render_markdown_front_matter_and_details():
     ep = Episode("inbox:1", "inbox", 'Dijo "paz"', "2026-12-18", "u", "https://open.spotify.com/episode/x")
-    md = publish.render_markdown(ep, ["Uno", "Dos"], {"text": "Hola. Adiós.", "segments": []})
-    assert md.splitlines()[:6] == [
+    md = publish.render_markdown(
+        ep, ["Uno", "Dos"], {"text": "Hola. Adiós.", "segments": []}, books=["Isaías"], topics=["fe"]
+    )
+    assert md.splitlines()[:10] == [
         "---",
         'title: "Dijo \\"paz\\""',
         "date: 2026-12-18",
         'spotify: "https://open.spotify.com/episode/x"',
         "source: inbox",
         'description: "Uno"',
+        'points: ["Uno", "Dos"]',
+        'books: ["Isaías"]',
+        'topics: ["fe"]',
+        "---",
     ]
-    assert "- Uno\n- Dos" in md
-    assert "[Escúchalo en Spotify](https://open.spotify.com/episode/x)" in md
     assert "<details>" in md and "Hola. Adiós." in md and md.rstrip().endswith("</details>")
 
 
@@ -113,3 +117,32 @@ def test_fill_unset_takes_rss_from_defaults():
     assert cfg.rss_url.startswith("https://anchor.fm/") and cfg.llm_model == "x"
     kept = Settings.from_dict({"rss_url": "https://other/rss"})
     assert kept.fill_unset(("rss_url",)) == [] and kept.rss_url == "https://other/rss"
+
+
+SUFFIX = Settings().title_suffix_pattern
+
+
+def test_rss_title_is_cleaned_and_numbered():
+    raw = "107- La Gracia viene del Altar. Un principio aplicable para hoy por el pastor Emilio Parra."
+    ep = Episode("rss:1", "rss", raw, "2026-09-09", "u")
+    md = publish.render_markdown(ep, ["Uno"], {"text": "x", "segments": []}, suffix=SUFFIX)
+    assert 'title: "La Gracia viene del Altar"' in md and "episode: 107" in md
+    assert biblia.clean_title("Sin número", SUFFIX) == "Sin número"
+
+
+@pytest.mark.parametrize(
+    "name,book",
+    [("Primera de Corintios", "1 Corintios"), ("salmo 23", "Salmos"), ("Juan 3:16", "Juan"),
+     ("Hechos de los apóstoles", "Hechos"), ("2 reyes", "2 Reyes"), ("Mormón", None)],
+)  # fmt: skip
+def test_canonical_book(name, book):
+    assert biblia.canonical_book(name) == book
+
+
+def test_books_must_be_named_in_the_transcript():
+    t = "Como dice el profeta Isaías, y lo canta el salmo 23."
+    assert biblia.books_in(["Isaías", "Salmos", "Génesis", "Inventado"], t) == ["Isaías", "Salmos"]
+
+
+def test_topics_only_from_the_vocabulary():
+    assert biblia.topics_in(["Oración", "fe", "fútbol", "fe"]) == ["oración", "fe"]
