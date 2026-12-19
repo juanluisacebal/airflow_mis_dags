@@ -241,8 +241,25 @@ def cached_transcription(ep: Episode, cfg: Settings, inbox, workdir: Path | None
     return transcription
 
 
-def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None = None) -> dict:
+def batching(cfg: Settings, now: datetime | None = None) -> bool:
+    """True while devotionals and images go out in batches (Settings.batch_every_days / batch_until)."""
+    now = now or datetime.now(UTC)
+    return cfg.batch_every_days > 0 and (not cfg.batch_until or now.date().isoformat() < cfg.batch_until)
+
+
+def batch_due(cfg: Settings, last: str, now: datetime | None = None) -> bool:
+    """True when a new batch may go out: batching is off, there was none yet, or the last one is old enough."""
+    now = now or datetime.now(UTC)
+    if not batching(cfg, now) or not last:
+        return True
+    return now - datetime.fromisoformat(last) >= timedelta(days=cfg.batch_every_days)
+
+
+def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None = None, batch: str = "") -> dict:
     """Download, transcribe, summarize and open the PR for one episode. Returns its registry entry.
+
+    With `batch` (a branch name) the article is only committed to that branch: publish_batch opens the one PR
+    of the batch at the end of the run.
 
     Raises ai.LLMUnavailable (before opening any PR) when the LLM is rate limited or down, so the
     episode is retried in a later run instead of being published without its key points.
@@ -311,24 +328,38 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
     now = datetime.now(UTC).isoformat(timespec="seconds")
     path, branch = article_path(cfg, ep)
     gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
-    pr = gh.open_pr(
-        branch,
-        cfg.github_base,
-        path,
-        publish.render_markdown(
-            ep,
-            points,
-            transcription,
-            books=meta["books"],
-            topics=meta["topics"],
-            suffix=cfg.title_suffix_pattern,
-            text=text,
-            generated=now,
-            summary=meta.get("summary", ""),
-        ),
-        publish.display_title(ep.title, cfg.title_suffix_pattern),
-        publish.pr_body(ep, transcription, problems, changes=changes, review=review),
+    markdown = publish.render_markdown(
+        ep,
+        points,
+        transcription,
+        books=meta["books"],
+        topics=meta["topics"],
+        suffix=cfg.title_suffix_pattern,
+        text=text,
+        generated=now,
+        summary=meta.get("summary", ""),
     )
+    title = publish.display_title(ep.title, cfg.title_suffix_pattern)
+    body = publish.pr_body(ep, transcription, problems, changes=changes, review=review)
+    if batch:
+        gh.write_file(batch, cfg.github_base, path, markdown, f"Devocional: {title}", reset=False)
+        log.info("%s committed to the batch %s", path, batch)
+        if inbox:
+            inbox.report(ep.inbox_id, "procesando", nota="Listo: se publica con el próximo lote de devocionales")
+        return {
+            "status": "lote",
+            "batch": batch,
+            "body": body,
+            "pr": "",
+            "title": ep.title,
+            "date": ep.date,
+            "problems": problems,
+            "metadata_version": cfg.metadata_version,
+            "id": Path(path).stem,
+            "at": now,
+            "inbox_id": ep.inbox_id if inbox else "",
+        }
+    pr = gh.open_pr(branch, cfg.github_base, path, markdown, title, body)
     if problems or not cfg.auto_merge:
         status = "review"
         log.warning("PR %s left open for review: %s", pr["html_url"], "; ".join(problems) or "auto_merge is off")
@@ -348,6 +379,33 @@ def process(ep: Episode, cfg: Settings, secrets: Secrets, workdir: Path | None =
         "id": Path(path).stem,
         "at": now,
     }
+
+
+def publish_batch(cfg: Settings, secrets: Secrets, batch: str, entries: list[dict]) -> tuple[dict, str]:
+    """Open the one PR of a batch of devotionals (already committed to `batch`) and merge it automatically
+    unless one of them needs review. Tells the web inbox about the uploaded ones. Returns (pr, status)."""
+    gh = publish.GitHub(secrets.github_token, cfg.github_repo, api=cfg.github_api)
+    problems = [f"{e.get('title', '')}: {p}" for e in entries for p in e.get("problems") or []]
+    n = len(entries)
+    title = f"Devocionales: {n} nuevo{'s' if n > 1 else ''}" if n > 1 else f"Devocional: {entries[0].get('title', '')}"
+    body = "\n\n---\n\n".join(
+        [f"Lote de {n} devocional{'es' if n > 1 else ''} (un solo PR para gastar menos minutos de GitHub Actions)."]
+        + [e.get("body", "") for e in entries]
+    )
+    pr = gh.open_or_update_pr(batch, cfg.github_base, title, body)
+    if problems or not cfg.auto_merge:
+        status = "review"
+        log.warning("Batch PR %s left open for review: %s", pr["html_url"], "; ".join(problems) or "auto_merge is off")
+    else:
+        status = gh.enable_auto_merge(pr)
+        log.info("Batch PR %s: %s", pr["html_url"], status)
+    if secrets.inbox_token:
+        inbox = sources.Inbox(cfg.inbox_url, secrets.inbox_token)
+        for e in entries:
+            if e.get("inbox_id"):
+                bad = "; ".join(e.get("problems") or [])
+                inbox.report(e["inbox_id"], "revisar" if status == "review" else "publicado", pr["html_url"], bad)
+    return pr, status
 
 
 def report_failure(ep: Episode, cfg: Settings, secrets: Secrets, error: str) -> None:

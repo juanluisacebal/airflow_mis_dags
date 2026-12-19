@@ -22,6 +22,8 @@ SECRET_VARIABLES = {
     "cf_ai_token": "devocionales_cf_ai_token",
 }
 IMAGES_STATE_VARIABLE = "devocionales_imagenes_state"
+# Open batch of devotionals: {"branch": "devocionales/lote-YYYY-MM-DD" or "", "last": ISO time of the last batch PR}.
+BATCH_VARIABLE = "devocionales_lote"
 
 
 @dataclass
@@ -72,6 +74,13 @@ class Settings:
     github_base: str = "main"
     content_dir: str = "src/content/devocionales"
     auto_merge: bool = True
+    # Batches (to spend fewer GitHub Actions minutes: every PR on the web runs its CI): while active, new
+    # devotionals wait and go out together in ONE pull request every `batch_every_days` days, and the images
+    # in one PR every `batch_every_days` days too (up to `images_per_batch`). Active until `batch_until`
+    # (YYYY-MM-DD, exclusive; empty = no end). 0 = one PR per devotional and per image run, as before.
+    batch_every_days: int = 3
+    batch_until: str = "2027-01-01"
+    images_per_batch: int = 10
     # Guards: below these the PR is opened but left for a human to review and merge.
     min_transcript_words: int = 150
     min_points: int = 5
