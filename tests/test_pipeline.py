@@ -394,3 +394,31 @@ def test_report_status_posts_next_to_the_control_api(world):
     [r] = world.status_reports
     assert r["seccion"] == "imagenes" and r["datos"]["count"] == 2 and r["datos"]["at"]
     pipeline.report_status(settings(world, control_url=f"{world.url}/nope/x"), SECRETS, "x", {})  # no raise
+
+
+def test_batch_due_every_n_days_until_the_end_date():
+    from datetime import UTC, datetime
+
+    cfg = Settings(batch_every_days=3, batch_until="2027-01-01")
+    now = datetime(2026, 12, 20, 10, tzinfo=UTC)
+    assert pipeline.batching(cfg, now)
+    assert pipeline.batch_due(cfg, "", now)
+    assert not pipeline.batch_due(cfg, "2026-12-18T10:00:00+00:00", now)
+    assert pipeline.batch_due(cfg, "2026-12-17T10:00:00+00:00", now)
+    after = datetime(2027, 1, 1, 0, 30, tzinfo=UTC)
+    assert not pipeline.batching(cfg, after) and pipeline.batch_due(cfg, "2026-12-31T23:00:00+00:00", after)
+    assert not pipeline.batching(Settings(batch_every_days=0), now)
+
+
+def test_batch_commits_each_devotional_and_opens_one_pr(world):
+    cfg = settings(world)
+    world.inbox.append({"id": "def456", "titulo": "La esperanza", "fecha": "2026-12-19", "spotify": ""})
+    eps = pipeline.discover(cfg, SECRETS, {})
+    entries = [pipeline.process(ep, cfg, SECRETS, batch="devocionales/lote-x") for ep in eps]
+    assert [e["status"] for e in entries] == ["lote", "lote"]
+    assert world.prs == [] and len(world.files) == 2
+    pr, status = pipeline.publish_batch(cfg, SECRETS, "devocionales/lote-x", entries)
+    assert status == "auto-merge" and len(world.prs) == 1
+    assert world.prs[0]["title"] == "Devocionales: 2 nuevos"
+    assert [r["estado"] for r in world.inbox_reports][-2:] == ["publicado", "publicado"]
+    assert not any(m == "PATCH" and "/git/refs/heads/" in p for m, p in world.calls)  # the batch branch is kept

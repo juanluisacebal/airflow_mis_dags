@@ -6,7 +6,7 @@ import logging
 
 from airflow.sdk import Variable
 
-from devocionales.config import CONFIG_VARIABLE, SECRET_VARIABLES, STATE_VARIABLE, Secrets, Settings
+from devocionales.config import BATCH_VARIABLE, CONFIG_VARIABLE, SECRET_VARIABLES, STATE_VARIABLE, Secrets, Settings
 
 log = logging.getLogger(__name__)
 
@@ -44,3 +44,11 @@ def save_entry(key: str, entry: dict) -> None:
     state = load_state()
     state[key] = entry
     Variable.set(STATE_VARIABLE, state, serialize_json=True)
+
+
+def load_batch() -> dict:
+    return Variable.get(BATCH_VARIABLE, default={}, deserialize_json=True) or {}
+
+
+def save_batch(batch: dict) -> None:
+    Variable.set(BATCH_VARIABLE, batch, serialize_json=True)

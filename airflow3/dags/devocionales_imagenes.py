@@ -11,6 +11,9 @@ Budget: the free Workers AI allowance is 10,000 neurons a UTC day. The neurons u
 measured per model live in the Variable devocionales_imagenes_state; the run stops when the next image
 would go over, and a 429 / quota error stops the images until the next UTC day.
 
+While batching is on (devocionales_config.batch_every_days / batch_until) it draws only every few days, up
+to `images_per_batch` images in one PR, so the web CI runs once per batch.
+
 Manual runs: style_samples=true draws one sample per drawing style and per model for the admin (counted
 in the budget); sample_models compares models on one devotional without publishing anything.
 """
@@ -64,6 +67,7 @@ def devocionales_imagenes():
                 "quota_out": False,
                 "neurons": 0.0,
                 "per_model": state.get("per_model", {}),
+                "last_pr": state.get("last_pr", ""),
             }
         budget = {"neurons": state.get("neurons", 0.0), "per_model": state.get("per_model", {})}
         if (params or {}).get("style_samples"):
@@ -81,7 +85,13 @@ def devocionales_imagenes():
         if state.get("quota_out"):
             log.info("Workers AI quota used up today: no images until 00:00 UTC")
             return []
-        left = max(0, min(cfg.images_per_run, cfg.images_per_day - state["count"]))
+        per_run = cfg.images_per_run
+        if pipeline.batching(cfg):
+            if not pipeline.batch_due(cfg, state.get("last_pr", "")):
+                log.info("Batching: last images PR at %s; nothing drawn now", state.get("last_pr"))
+                return []
+            per_run = cfg.images_per_batch
+        left = max(0, min(per_run, cfg.images_per_day - state["count"]))
         log.info(
             "Images today: %d of %d (%.0f of %d neurons); this run: up to %d",
             state["count"],
@@ -91,6 +101,8 @@ def devocionales_imagenes():
             left,
         )
         done, quota_out = pipeline.illustrate(cfg, secrets, left, budget)
+        if done:
+            state["last_pr"] = datetime.now(UTC).isoformat(timespec="seconds")
         state.update(
             count=state["count"] + len(done),
             quota_out=quota_out,

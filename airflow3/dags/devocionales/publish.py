@@ -138,31 +138,36 @@ class GitHub:
 
     def open_pr(self, branch: str, base: str, path: str, content: str, title: str, body: str) -> dict:
         """Create (or reuse) the branch, write the file and open (or reuse) the PR. Idempotent."""
+        self.write_file(branch, base, path, content, f"Devocional: {title}")
+        return self.open_or_update_pr(branch, base, f"Devocional: {title}", body)
+
+    def write_file(self, branch: str, base: str, path: str, content: str, message: str, reset: bool = True) -> None:
+        """Commit one file on `branch`, created from `base` if missing. reset=True starts an existing branch
+        again from the current base (a branch left by an earlier attempt may conflict); reset=False adds the
+        file to what the branch already has (a batch of several devotionals)."""
         repo = f"/repos/{self.repo}"
         base_sha = self._req("GET", f"{repo}/git/ref/heads/{base}").json()["object"]["sha"]
         r = self._req("POST", f"{repo}/git/refs", ok=(201, 422), json={"ref": f"refs/heads/{branch}", "sha": base_sha})
-        if r.status_code == 422:
-            # A branch left by an earlier attempt is based on an old main and its PR may conflict: start it
-            # again from the current main (the PR, if open, follows the branch).
+        if r.status_code == 422 and reset:
+            # The PR, if open, follows the branch.
             self._req("PATCH", f"{repo}/git/refs/heads/{branch}", json={"sha": base_sha, "force": True})
             log.info("Branch %s already existed: reset to %s %s", branch, base, base_sha[:7])
         existing = self._req("GET", f"{repo}/contents/{path}", ok=(200, 404), params={"ref": branch})
-        put = {
-            "message": f"Devocional: {title}",
-            "content": base64.b64encode(content.encode()).decode(),
-            "branch": branch,
-        }
+        put = {"message": message, "content": base64.b64encode(content.encode()).decode(), "branch": branch}
         if existing.status_code == 200:
             put["sha"] = existing.json()["sha"]
         self._req("PUT", f"{repo}/contents/{path}", json=put)
+
+    def open_or_update_pr(self, branch: str, base: str, title: str, body: str) -> dict:
+        """Open the PR of `branch`, or reuse the open one (its description must match the new content)."""
+        repo = f"/repos/{self.repo}"
         owner = self.repo.split("/")[0]
         prs = self._req("GET", f"{repo}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}).json()
         if prs:
-            # Reused PR (rerun of the same episode): its description must match the new content.
             self._req("PATCH", f"{repo}/pulls/{prs[0]['number']}", json={"body": body})
             return prs[0]
         return self._req(
-            "POST", f"{repo}/pulls", json={"title": f"Devocional: {title}", "head": branch, "base": base, "body": body}
+            "POST", f"{repo}/pulls", json={"title": title, "head": branch, "base": base, "body": body}
         ).json()
 
     def read_file(self, path: str, ref: str) -> str:

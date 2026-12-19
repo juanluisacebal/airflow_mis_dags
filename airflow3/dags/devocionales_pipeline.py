@@ -13,13 +13,16 @@ Markdown article through a pull request on the web repo, merged automatically wh
 The Airflow UI shows this code to every GitHub login, so it holds no secrets: settings are in the
 Variable devocionales_config and the API keys/tokens in masked Variables from the server environment.
 Processed episodes are kept in the Variable devocionales_state so nothing is published twice.
+While batching is on (devocionales_config.batch_every_days / batch_until), new devotionals are processed
+only every few days and go out together in one pull request (Variable devocionales_lote), so the web CI runs
+once per batch instead of once per devotional.
 Devotionals hidden in the web admin are never reprocessed; deleted ones are processed again from scratch.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from airflow.sdk import dag, task
 from airflow.timetables.trigger import CronTriggerTimetable
@@ -27,7 +30,7 @@ from airflow.timetables.trigger import CronTriggerTimetable
 from devocionales import pipeline
 from devocionales.ai import LLMUnavailable
 from devocionales.sources import Episode
-from devocionales.variables import load_secrets, load_settings, load_state, save_entry
+from devocionales.variables import load_batch, load_secrets, load_settings, load_state, save_batch, save_entry
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
@@ -51,7 +54,19 @@ def devocionales_pipeline():
         if missing := secrets.missing():
             log.warning("Missing secret Variables (set them on the server): %s", ", ".join(missing))
         state = load_state()
-        retry = {"failed", "deferred"}
+        # "lote": committed to a batch whose PR was never opened (the run broke): processed again.
+        retry = {"failed", "deferred", "lote"}
+        if pipeline.batching(cfg):
+            batch = load_batch()
+            if not pipeline.batch_due(cfg, batch.get("last", "")):
+                log.info(
+                    "Batching: last batch PR at %s, next one %d days later; nothing processed now",
+                    batch.get("last"),
+                    cfg.batch_every_days,
+                )
+                return []
+            batch["branch"] = f"devocionales/lote-{datetime.now(UTC):%Y-%m-%d-%H%M}"
+            save_batch(batch)
         # Hidden/deleted devotionals from the web admin. If the web cannot be read, nothing already
         # published is regenerated (a hidden one must never come back).
         control = pipeline.web_control(cfg, secrets)
@@ -95,8 +110,9 @@ def devocionales_pipeline():
         cfg, secrets = load_settings(), load_secrets()
         pipeline.apply_web_settings(cfg, pipeline.web_control(cfg, secrets))
         log.info("Processing %s (%s, %s)", ep.title, ep.source, ep.date)
+        batch = load_batch().get("branch", "") if pipeline.batching(cfg) else ""
         try:
-            entry = pipeline.process(ep, cfg, secrets)
+            entry = pipeline.process(ep, cfg, secrets, batch=batch)
         except LLMUnavailable as exc:
             # Rate limit / outage of the LLM: not counted as an attempt, retried in the next run.
             prev = load_state().get(ep.key, {})
@@ -111,14 +127,33 @@ def devocionales_pipeline():
                 pipeline.report_failure(ep, cfg, secrets, str(exc))
                 log.error("Giving up on %s after %d attempts", ep.key, attempts)
             raise
+        # The PR body and the inbox id of a batch entry go to the report task only (not to the registry).
+        out = {"key": ep.key, "status": entry["status"], "pr": entry["pr"]}
+        if entry.get("batch"):
+            out.update({k: entry.pop(k) for k in ("body", "inbox_id")}, batch=entry["batch"])
+            out.update(title=entry["title"], problems=entry["problems"])
         save_entry(ep.key, entry)
-        return {"key": ep.key, "status": entry["status"], "pr": entry["pr"]}
+        return out
 
     @task(trigger_rule="all_done")
     def report(results=None) -> None:
         """Status for the «Zona técnica» of the web admin: this run, what waits for review or failed, and the
         Gemini models out of quota."""
         cfg, secrets = load_settings(), load_secrets()
+        try:  # failed or skipped episodes leave no result
+            done = [r for r in (results or []) if isinstance(r, dict)]
+        except Exception:
+            done = []
+        batch = load_batch()
+        if entries := [r for r in done if r.get("batch") and r["batch"] == batch.get("branch")]:
+            pr, status = pipeline.publish_batch(cfg, secrets, batch["branch"], entries)
+            state = load_state()
+            for r in entries:
+                r.update(status=status, pr=pr["html_url"])
+                save_entry(r["key"], {**state.get(r["key"], {}), "status": status, "pr": pr["html_url"]})
+                for k in ("body", "inbox_id", "batch", "problems"):
+                    r.pop(k, None)
+            save_batch({"branch": "", "last": datetime.now(UTC).isoformat(timespec="seconds")})
         state = load_state()
         keep = ("status", "title", "pr", "error", "attempts")
         pending = [
@@ -126,10 +161,6 @@ def devocionales_pipeline():
             for k, v in state.items()
             if v.get("status") in {"review", "failed", "deferred"}
         ]
-        try:  # failed or skipped episodes leave no result
-            done = [r for r in (results or []) if isinstance(r, dict)]
-        except Exception:
-            done = []
         for r in done:
             r["title"] = state.get(r.get("key", ""), {}).get("title", "")
         pipeline.report_status(
