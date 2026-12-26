@@ -1,0 +1,4 @@
+# Helper package of devocionales_pipeline.py: imported by the DAG, not parsed as DAG files
+devocionales/
+# AI router package: imported by the DAGs
+ai_router/

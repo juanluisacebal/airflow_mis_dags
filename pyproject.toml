@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["airflow2"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ai_router", "devocionales"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["airflow3/dags"]

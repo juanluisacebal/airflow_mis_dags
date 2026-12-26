@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ruff + pytest of the airflow3 DAGs: unit tests and an end-to-end run of the devotionals pipeline
+  # with synthetic speech (espeak-ng) transcribed by Whisper tiny and fake inbox/LLM/GitHub services.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: sudo apt-get update -q && sudo apt-get install -y -q espeak-ng
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - uses: actions/cache@v4
+        with:
+          path: .models
+          key: whisper-tiny-v1
+      - run: pytest -v
+
+  # The DAG folder imports in the same Airflow version as airflow3 (airflow-server).
+  dag-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AIRFLOW_VERSION: "3.4.0"
+      AIRFLOW_HOME: ${{ github.workspace }}/.airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: |
+          pip install "apache-airflow==${AIRFLOW_VERSION}" pytest \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.12.txt"
+      - run: airflow db migrate >/dev/null
+      - run: pytest -v tests/test_dag.py
