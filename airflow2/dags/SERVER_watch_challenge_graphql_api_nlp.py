@@ -19,10 +19,11 @@ notification_emails = [e.strip() for e in Variable.get("email_notification", def
 # Obtener la ruta desde una Variable de Airflow
 ruta_airflow = Variable.get("ruta_airflow")
 proyecto_path = os.path.join(ruta_airflow, "challenge_graphql_nlp_api")
-hash_file = "/tmp/challenge_graphql_hash.txt"
+# In the data folder of Airflow, not in the world-writable /tmp
+hash_file = os.path.join(Variable.get("ruta_files"), "challenge_graphql_hash.txt")
 
 def compute_directory_hash():
-    hash_md5 = hashlib.md5()
+    hash_md5 = hashlib.md5(usedforsecurity=False)  # only detects changes
     for root, _, files in os.walk(proyecto_path):
         for f in sorted(files):
             if f.endswith(".py"):

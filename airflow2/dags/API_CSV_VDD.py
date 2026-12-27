@@ -28,8 +28,8 @@ ARTISTAS = [
     ,"Alejandro Sanz", "JAY‐Z", "Lady Gaga",
     "Juanes", "David Guetta"
 ]
-OUTPUT_DIR = "/tmp/musicbrainz_data"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+# In the data folder of Airflow, not in the world-writable /tmp
+OUTPUT_DIR = os.path.join(Variable.get("ruta_files"), "musicbrainz_data")
 
 def get_artist_mbid(nombre_artista, max_retries=5):
     base_url = "https://musicbrainz.org/ws/2/artist/"
@@ -105,6 +105,7 @@ def get_recording_collaborations(mbid_artista, max_retries=5):
     return recordings
 
 def extract_musicbrainz_data():
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
     artist_info_list = []
     tags_list = []
     recordings_list = []
@@ -265,9 +266,9 @@ def extract_musicbrainz_data():
             writer.writerow([mbid, nombre, count])
    
 def top10_aristas():
-    df = pd.read_csv('/tmp/musicbrainz_data/aristas.csv')
+    df = pd.read_csv(os.path.join(OUTPUT_DIR, 'aristas.csv'))
     top=df['target_name'].value_counts().head(10).to_frame().reset_index()
-    top.to_csv('/tmp/musicbrainz_data/top10_aristas.csv', header=['target_name','count'], index=False)
+    top.to_csv(os.path.join(OUTPUT_DIR, 'top10_aristas.csv'), header=['target_name','count'], index=False)
     print("Top 10 Aristas:")
     print(top.to_string(index=False))  
 
@@ -308,7 +309,6 @@ with DAG(
     cleanup_musicbrainz = PythonOperator(
         task_id='clean_musicbrainz_data',
         python_callable=nada,
-        #bash_command='rm -rf /tmp/musicbrainz_data/*'
     )
 
     extract_data = PythonOperator(
