@@ -22,7 +22,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: sudo apt-get update -q && sudo apt-get install -y -q espeak-ng
-      - run: pip install --only-binary :all: --require-hashes -r requirements-dev.txt
+      - run: 'pip install --only-binary :all: --require-hashes -r requirements-dev.txt'
       - run: ruff check . && ruff format --check .
       - uses: actions/cache@v4
         with:
