@@ -22,7 +22,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: sudo apt-get update -q && sudo apt-get install -y -q espeak-ng
-      - run: pip install -r requirements-dev.txt
+      - run: 'pip install --only-binary :all: --require-hashes -r requirements-dev.txt'
       - run: ruff check . && ruff format --check .
       - uses: actions/cache@v4
         with:
@@ -45,7 +45,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: |
-          pip install "apache-airflow==${AIRFLOW_VERSION}" pytest \
+          pip install --only-binary :all: "apache-airflow==${AIRFLOW_VERSION}" pytest \
             --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.12.txt"
       - run: airflow db migrate >/dev/null
       - run: pytest -v tests/test_dag.py

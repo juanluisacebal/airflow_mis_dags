@@ -19,6 +19,10 @@ que la carpeta `airflow3/dags` importa sin errores en la misma versión de Airfl
 pip install -r requirements-dev.txt && pytest
 ```
 
+`requirements-dev.txt` va cerrado con versiones y hashes. Para cambiar una dependencia, edita `requirements-dev.in` y
+regenéralo: `uv pip compile requirements-dev.in --universal --python-version 3.12 --generate-hashes --only-binary :all:
+-o requirements-dev.txt`.
+
 ## airflow3: `devocionales_pipeline`
 
 Devocionales de Emilio Parra (Paz y Esperanza Albacete): episodio nuevo → transcripción → puntos

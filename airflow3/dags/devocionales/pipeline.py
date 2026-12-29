@@ -187,7 +187,7 @@ def _cache_file(key: str, workdir: Path | None = None) -> Path:
     return (
         Path(workdir or tempfile.gettempdir())
         / "devocionales-transcripts"
-        / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+        / f"{hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()}.json"  # only a file name
     )
 
 
