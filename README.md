@@ -98,3 +98,22 @@ Un proveedor de texto compatible con OpenAI se añade solo con configuración, m
 ```
 
 Uno de imágenes con una API distinta de la de Cloudflare necesita además una función en `ai_router/providers.py`.
+
+## airflow3: cupo diario de GitHub Actions (`actions_quota_gate`)
+
+Reparte el uso de GitHub Actions incluido en el plan (18 $ al mes en Pro) entre los días del mes. Lo que un día se
+gasta de más se descuenta de los siguientes, y lo que sobra se acumula.
+
+- **Cada 10 minutos** suma lo gastado por los repos privados, con el precio de cada sistema operativo y cada job
+  redondeado al minuto. Sin saldo pone la variable `CI_CUPO` de cada repo en `agotado`; con saldo, en `abierto`.
+- **Con `agotado`**, el job `cupo` de cada workflow falla al empezar y el resto no arranca. Lo que ya está en marcha
+  termina.
+- **Cola:** al abrirse el día (1:00 en invierno, 2:00 en verano) relanza las ejecuciones frenadas de una en una, solo
+  la última de cada rama y primero lo que ya está en la rama principal. Hasta las 18:00 usa como mucho la mitad del
+  saldo con el que empezó el día.
+- **Urgente:** «Re-run all jobs» en GitHub, lanzar el workflow a mano o `[urgente]` en el commit o en el título de la PR.
+- **Poner el freno en un repo:** `python scripts/add_quota_gate.py <repo>/.github/workflows/deploy.yml`.
+- **Token:** Variable `actions_quota_token` (GitHub Secret `ACTIONS_QUOTA_TOKEN` de `airflow-server`), fine-grained, con
+  Actions y Variables en escritura y Contents en lectura. Los repos que cubre el token son los que se controlan.
+- **Apagarlo:** pausar el DAG y borrar `CI_CUPO` de los repos, o ponerla en `abierto`.
+- **Privacidad:** el estado va en `actions_quota_secret_state`, que Airflow enmascara, y el log no escribe nombres de repos.

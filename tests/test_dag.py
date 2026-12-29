@@ -31,3 +31,7 @@ def test_dagbag_has_no_import_errors():
 
     check = bag.get_dag("ai_router_check")
     assert check is not None and not check.timetable.can_be_scheduled  # manual runs only
+
+    quota = bag.get_dag("actions_quota_gate")
+    assert quota is not None and quota.timetable.expression == "*/10 * * * *"
+    assert quota.is_paused_upon_creation  # it changes repo variables: someone has to turn it on
