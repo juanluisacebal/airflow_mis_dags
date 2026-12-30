@@ -106,6 +106,7 @@ gasta de más se descuenta de los siguientes, y lo que sobra se acumula.
 
 - **Cada 10 minutos** suma lo gastado por los repos privados, con el precio de cada sistema operativo y cada job
   redondeado al minuto. Sin saldo pone la variable `CI_CUPO` de cada repo en `agotado`; con saldo, en `abierto`.
+  En `CI_CUPO_HASTA` deja la próxima fecha con saldo, que el job `cupo` enseña al fallar.
 - **Con `agotado`**, el job `cupo` de cada workflow falla al empezar y el resto no arranca. Lo que ya está en marcha
   termina.
 - **Cola:** al abrirse el día (1:00 en invierno, 2:00 en verano) relanza las ejecuciones frenadas de una en una, solo

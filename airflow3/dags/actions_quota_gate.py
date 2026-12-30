@@ -1,10 +1,10 @@
 """Spreads the included GitHub Actions usage of the plan (18 $ on Pro) over the month.
 
 Every 10 minutes it adds up what the private repos have spent and compares it with the share of the month that has
-gone by, so what one day overspends is taken from the next ones. With nothing left it sets the repo variable
-`CI_CUPO` to `agotado`: the `cupo` job of each workflow then fails at the start and the rest is skipped. When the next
-day opens (1:00 in Madrid in winter, 2:00 in summer) the blocked runs are re-run one by one, only the newest of each
-branch, using at most half of the day until 18:00.
+gone by, so what one day overspends is taken from the next ones. With nothing left it sets the repo variable `CI_CUPO`
+to `agotado`: the `cupo` job of each workflow then fails at the start, showing when there will be balance again
+(`CI_CUPO_HASTA`), and the rest is skipped. When the next day opens (1:00 in Madrid in winter, 2:00 in summer) the
+blocked runs are re-run one by one, only the newest of each branch, using at most half of the day until 18:00.
 
 To skip the limit: "Re-run all jobs" in GitHub, a manual run, or `[urgente]` in the commit message or PR title.
 

@@ -33,7 +33,11 @@ GATE = f"""  # Daily GitHub Actions quota: with CI_CUPO=agotado it fails here an
     timeout-minutes: 1
     permissions: {{}}
     steps:
-      - run: echo "::error::Cupo diario de GitHub Actions agotado. Se relanza solo cuando haya saldo." && exit 1
+      - env:
+          HASTA: ${{{{ vars.CI_CUPO_HASTA || 'cuando haya saldo' }}}}
+        run: |
+          echo "::error::Cupo diario de GitHub Actions agotado. Se relanza solo a partir de: $HASTA"
+          exit 1
 
 """
 SUFFIX = "${{ github.event.pull_request.number || github.ref }}"

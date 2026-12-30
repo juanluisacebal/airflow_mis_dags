@@ -51,6 +51,23 @@ def allowance(now: datetime, monthly: float) -> float:
     return monthly * now.day / calendar.monthrange(now.year, now.month)[1]
 
 
+def reopening(now: datetime, used: float, monthly: float) -> datetime:
+    """When there will be balance again if nothing else is spent: the first later day of the month whose share is
+    above what is already used, or the first day of the next month."""
+    day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    month = day.month
+    while True:
+        day += timedelta(days=1)
+        if day.month != month or allowance(day, monthly) > used:
+            return day
+
+
+def notice(when: datetime) -> str:
+    """The text that the failed job shows."""
+    local = when.astimezone(MADRID)
+    return f"{local:%d/%m/%Y}, {local.hour}:{local:%M} (hora de Madrid)"
+
+
 def is_blocked(run: dict, jobs: list[dict]) -> bool:
     return run["run_attempt"] == 1 and any(
         j["name"].split(" / ")[-1] == GATE_JOB and j["conclusion"] == "failure" for j in jobs
@@ -158,11 +175,13 @@ def tick(gh, state: dict, now: datetime, monthly: float = MONTHLY_USD) -> dict:
         state.update(day=today, opening=balance)
 
     gate, errors = OPEN if balance > 0 else CLOSED, []
+    reopens = "" if gate == OPEN else notice(reopening(now, used, monthly))
+    wanted = f"{gate} {reopens}".strip()
     for repo in repos:
-        if state["gate"].get(repo) != gate:
+        if state["gate"].get(repo) != wanted:
             try:
-                gh.set_gate(repo, gate)
-                state["gate"][repo] = gate
+                gh.set_gate(repo, gate, reopens)
+                state["gate"][repo] = wanted
             except Exception as exc:  # one repo must not leave the others with the old value
                 errors.append(type(exc).__name__)
 
@@ -173,6 +192,7 @@ def tick(gh, state: dict, now: datetime, monthly: float = MONTHLY_USD) -> dict:
         "used": round(used, 3),
         "balance": round(balance, 3),
         "gate": gate,
+        "reopens": reopens,
         "waiting": len(state["waiting"]),
         "released": bool(released),
         "errors": errors,

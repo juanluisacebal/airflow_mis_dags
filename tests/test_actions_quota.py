@@ -27,6 +27,7 @@ class FakeGitHub:
         self.data: dict[int, dict] = {}
         self.branches = {"main"}
         self.gate: dict[str, str] = {}
+        self.reopens: dict[str, str] = {}
         self.reruns: list[int] = []
         self.broken: set[str] = set()
 
@@ -78,10 +79,11 @@ class FakeGitHub:
         job.update(started_at=iso(when), completed_at=iso(when + timedelta(minutes=minutes)))
         self.data[run_id]["jobs"].append(job)
 
-    def set_gate(self, repo, value):
+    def set_gate(self, repo, value, reopens=""):
         if repo in self.broken:
             raise RuntimeError("no permission")
         self.gate[repo] = value
+        self.reopens[repo] = reopens
 
 
 @pytest.fixture
@@ -252,6 +254,37 @@ def test_client_creates_the_variable_when_it_is_missing(monkeypatch):
 
     client = GitHub("t")
     monkeypatch.setattr(client.http, "request", request)
-    client.set_gate(REPO, "agotado")
-    assert calls == [("PATCH", "variables/CI_CUPO", "agotado"), ("POST", "variables", "agotado")]
+    client.set_gate(REPO, "agotado", "02/01/2027")
+    assert calls == [
+        ("PATCH", "variables/CI_CUPO_HASTA", "02/01/2027"),
+        ("POST", "variables", "02/01/2027"),
+        ("PATCH", "variables/CI_CUPO", "agotado"),
+        ("POST", "variables", "agotado"),
+    ]
     assert "@" not in client.http.headers["User-Agent"]
+
+
+@pytest.mark.parametrize(
+    ("now", "used", "expected"),
+    [
+        (at(1), DAY * 1.5, "02/01/2027, 1:00 (hora de Madrid)"),
+        (at(1), DAY * 3.5, "04/01/2027, 1:00 (hora de Madrid)"),
+        (at(30), 18.0, "01/02/2027, 1:00 (hora de Madrid)"),
+        (at(31), 19.0, "01/02/2027, 1:00 (hora de Madrid)"),
+        (at(10, month=7), DAY * 10.5, "11/07/2027, 2:00 (hora de Madrid)"),
+    ],
+)
+def test_reopening(now, used, expected):
+    assert core.notice(core.reopening(now, used, 18)) == expected
+
+
+def test_the_date_moves_when_more_is_spent_with_the_gate_closed(gh):
+    state = core.new_state()
+    gh.add(at(1, 8), minutes=100)  # 0.60 $
+    assert core.tick(gh, state, at(1, 9))["reopens"].startswith("02/01/2027")
+    assert gh.reopens[REPO].startswith("02/01/2027")
+    gh.add(at(1, 10), minutes=150)  # 1.50 $ in total
+    core.tick(gh, state, at(1, 11))
+    assert gh.reopens[REPO].startswith("03/01/2027")
+    assert core.tick(gh, state, at(3, 9))["reopens"] == ""
+    assert gh.gate[REPO] == core.OPEN

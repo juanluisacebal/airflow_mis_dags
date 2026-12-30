@@ -7,6 +7,7 @@ from datetime import datetime
 import requests
 
 GATE_VARIABLE = "CI_CUPO"
+REOPENS_VARIABLE = "CI_CUPO_HASTA"
 
 
 class GitHub:
@@ -59,8 +60,14 @@ class GitHub:
     def rerun(self, repo: str, run_id: int) -> None:
         self._call("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun")
 
-    def set_gate(self, repo: str, value: str) -> None:
-        body = {"name": GATE_VARIABLE, "value": value}
+    def set_gate(self, repo: str, value: str, reopens: str = "") -> None:
+        """The date goes first, so that a job that finds the gate closed can always show it."""
+        if reopens:
+            self._set_variable(repo, REOPENS_VARIABLE, reopens)
+        self._set_variable(repo, GATE_VARIABLE, value)
+
+    def _set_variable(self, repo: str, name: str, value: str) -> None:
+        body = {"name": name, "value": value}
         path = f"/repos/{repo}/actions/variables"
-        if self._call("PATCH", f"{path}/{GATE_VARIABLE}", ok=(404,), json=body).status_code == 404:
+        if self._call("PATCH", f"{path}/{name}", ok=(404,), json=body).status_code == 404:
             self._call("POST", path, json=body)
