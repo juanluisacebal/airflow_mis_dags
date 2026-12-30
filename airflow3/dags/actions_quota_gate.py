@@ -27,10 +27,10 @@ STATE = "actions_quota_secret_state"
 @dag(
     dag_id="actions_quota_gate",
     schedule="*/10 * * * *",
-    start_date=datetime(2026, 12, 1),
+    start_date=datetime(2027, 1, 1, tzinfo=UTC),  # when the included usage of January opens
     catchup=False,
     max_active_runs=1,
-    is_paused_upon_creation=True,
+    is_paused_upon_creation=False,
     tags=["github"],
     default_args={"owner": "juanluisacebal", "retries": 0},
     doc_md=__doc__,

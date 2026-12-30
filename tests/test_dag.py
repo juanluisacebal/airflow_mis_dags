@@ -34,4 +34,5 @@ def test_dagbag_has_no_import_errors():
 
     quota = bag.get_dag("actions_quota_gate")
     assert quota is not None and quota.timetable.expression == "*/10 * * * *"
-    assert quota.is_paused_upon_creation  # it changes repo variables: someone has to turn it on
+    assert not quota.is_paused_upon_creation  # nobody has to turn it on
+    assert quota.start_date.isoformat() == "2027-01-01T00:00:00+00:00"  # but it does nothing before that
