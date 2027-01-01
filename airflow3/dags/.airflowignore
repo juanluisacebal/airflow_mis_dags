@@ -2,3 +2,5 @@
 devocionales/
 # AI router package: imported by the DAGs
 ai_router/
+# GitHub Actions quota package: imported by its DAG
+actions_quota/

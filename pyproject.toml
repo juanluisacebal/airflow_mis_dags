@@ -7,7 +7,7 @@ extend-exclude = ["airflow2"]
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ai_router", "devocionales"]
+known-first-party = ["actions_quota", "ai_router", "devocionales"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
