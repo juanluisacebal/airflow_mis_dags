@@ -10,6 +10,7 @@ from airflow.sdk import Variable, get_current_context
 
 from ai_router.config import CONFIG_VARIABLE, USAGE_VARIABLE, first_config
 from ai_router.core import Result, Router
+from ai_router.remote import RemoteRouter
 from ai_router.stats import Stats
 
 log = logging.getLogger(__name__)
@@ -25,7 +26,10 @@ def _stats() -> Stats:
     return Stats(logs / "ai_router" if logs.is_dir() else None, dag)
 
 
-def router() -> Router:
+def router() -> Router | RemoteRouter:
+    """The shared service if the Variable `ai_router_url` has its address; if it is empty, the router of here."""
+    if url := (Variable.get("ai_router_url", default="") or "").strip():
+        return RemoteRouter(url, (Variable.get("ai_router_token", default="") or "").strip())
     cfg = Variable.get(CONFIG_VARIABLE, default=None, deserialize_json=True)
     if cfg is None:
         # First run: create the Variable so it can be edited in the UI. The models that devocionales_config had

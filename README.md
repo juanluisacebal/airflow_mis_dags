@@ -71,6 +71,10 @@ Lo usan los dos DAGs de devocionales:
 El modelo de imagen elegido en el admin de la web manda sobre el orden de `image-comic`.
 
 - **Claves:** las que ya usan los devocionales (`devocionales_gemini_api_key` y `devocionales_cf_ai_token`).
+- **Servicio compartido:** si la Variable `ai_router_url` tiene la dirección del router común a todos los proyectos
+  (`http://ai-router:8080`), los DAGs lo usan a él, y sus modelos, claves y cuotas se cambian allí, no aquí. Vacía o
+  sin crear, se usa el router de este repo, que es lo que explican los puntos siguientes. El token (`ai_router_token`)
+  lo pone el despliegue de `airflow-server`.
 - **Configuración:** Variable `ai_router_config` (JSON), que se edita en la UI sin desplegar. Se crea sola en
   la primera ejecución, con los modelos que tuviera `devocionales_config`, que desde entonces ya no los decide. Todos los campos se explican en `airflow3/dags/ai_router/config.py`.
 - **Orden:** prueba las rutas de cada alias (`proveedor/modelo`) de arriba abajo. Con cuota agotada, 429, 5xx o un
