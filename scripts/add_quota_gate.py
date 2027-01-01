@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Add the daily quota gate (see airflow3/dags/actions_quota_gate.py) to the workflows of a private repo.
+"""Add the daily quota gate (see airflow3/dags/actions_quota_gate.py) to a workflow of a private repo.
 
-    python scripts/add_quota_gate.py path/to/.github/workflows/deploy.yml ...
+    python scripts/add_quota_gate.py < deploy.yml > gated.yml
 
-In each file:
+It adds:
 - a `cupo` job that fails at the start when the quota is used up. It only takes a runner in that case, and the
   cheapest one, so the gate is free the rest of the time;
 - the same condition on every job that starts the workflow. The jobs after them are skipped with them;
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import re
 import sys
-from pathlib import Path
 
 import yaml
 
@@ -93,10 +92,6 @@ def add_gate(text: str) -> str:
 
 
 if __name__ == "__main__":
-    for arg in sys.argv[1:]:
-        path = Path(arg)
-        before = path.read_text()
-        after = add_gate(before)
-        yaml.safe_load(after)
-        path.write_text(after)
-        print(f"{path}: {'gate added' if after != before else 'no changes'}")
+    result = add_gate(sys.stdin.read())
+    yaml.safe_load(result)
+    sys.stdout.write(result)

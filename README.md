@@ -113,7 +113,7 @@ gasta de más se descuenta de los siguientes, y lo que sobra se acumula.
   la última de cada rama y primero lo que ya está en la rama principal. Hasta las 18:00 usa como mucho la mitad del
   saldo con el que empezó el día.
 - **Urgente:** «Re-run all jobs» en GitHub, lanzar el workflow a mano o `[urgente]` en el commit o en el título de la PR.
-- **Poner el freno en un repo:** `python scripts/add_quota_gate.py <repo>/.github/workflows/deploy.yml`.
+- **Poner el freno en un repo:** `python scripts/add_quota_gate.py < deploy.yml > con-freno.yml`.
 - **Token:** Variable `actions_quota_token` (GitHub Secret `ACTIONS_QUOTA_TOKEN` de `airflow-server`), fine-grained, con
   Actions y Variables en escritura y Contents en lectura. Los repos que cubre el token son los que se controlan.
 - **Apagarlo:** pausar el DAG y borrar `CI_CUPO` de los repos, o ponerla en `abierto`.
